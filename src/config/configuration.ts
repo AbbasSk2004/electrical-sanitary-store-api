@@ -112,7 +112,7 @@ export function loadConfiguration(): AppConfiguration {
   return {
     nodeEnv,
     isProduction,
-    port: readEnvInt('PORT', 3001),
+    port: Number(process.env.PORT) || readEnvInt('PORT', 3001),
     host: readEnv('HOST') ?? '0.0.0.0',
     databaseUrl: readEnv('DATABASE_URL') as string,
     cors: {
