@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    // Explicitly off. The incremental build info file lives inside `dist`, so if
+    // `dist` is ever cleared while a lock makes the delete partial (a dev server
+    // holding the files open on Windows), the next build can believe it is already
+    // up to date and emit an incomplete bundle that fails at require() time.
+    // A production build should always be a full build.
+    "incremental": false
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist", "test", "prisma", "**/*spec.ts"]
+}

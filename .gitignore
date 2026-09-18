@@ -1,0 +1,51 @@
+# ---- Environment / secrets ----
+# Local env files contain secrets (DB URL, JWT secret, Cloudinary keys, admin
+# password). Never commit them. .env.example is the committed template.
+.env
+!.env.example
+
+# ---- Node ----
+node_modules/
+
+# ---- NestJS build output ----
+dist/
+
+# ---- TypeScript incremental-build cache ----
+*.tsbuildinfo
+
+# ---- Test coverage ----
+coverage/
+.nyc_output/
+
+# ---- Logs ----
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ---- Prisma ----
+# Migration lockfile is tracked; generated client lives inside node_modules.
+# prisma/migrations/ intentionally kept — they are the source of truth for the
+# schema evolution.
+
+# ---- IDE / editor ----
+# Uncomment if you want to keep them project-wide:
+# .vscode/
+# .idea/
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- Docker / build context artifacts ----
+# These stay out of the image, but they also don't need to be in git.
+.dockerignore
+Dockerfile
+docker-compose*.yml
+docker-compose*.yaml
+
+# ---- Project-specific generated / transient ----
+# Scripts directory contains helper tools, not source — keep them in git.
+# If a script generates output files, those go here:
+scripts/output/
+scripts/tmp/
