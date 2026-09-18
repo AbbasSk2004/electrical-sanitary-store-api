@@ -37,12 +37,7 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 
-# ---- Docker / build context artifacts ----
-# These stay out of the image, but they also don't need to be in git.
-.dockerignore
-Dockerfile
-docker-compose*.yml
-docker-compose*.yaml
+
 
 # ---- Project-specific generated / transient ----
 # Scripts directory contains helper tools, not source — keep them in git.
