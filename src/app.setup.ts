@@ -6,6 +6,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 
 import { flattenValidationErrors } from './common/pipes/validation-errors.util';
+import { requestContextMiddleware } from './common/middleware/request-context.middleware';
 
 /** Bodies are small: a purchase note, a reason, a product description. */
 const JSON_BODY_LIMIT = '1mb';
@@ -22,11 +23,13 @@ const JSON_BODY_LIMIT = '1mb';
  * The order of the middleware is deliberate:
  *
  *   1. **helmet** — security headers before anything can respond.
- *   2. **cookie-parser** — the session arrives in a cookie, so it must be parsed
+ *   2. **request context** — a correlation id and an access-log line for every
+ *      request, registered before the guards so even a rejected request is logged.
+ *   3. **cookie-parser** — the session arrives in a cookie, so it must be parsed
  *      before any guard reads it.
- *   3. **CORS** — an origin that is not on the list never gets a permissive header,
+ *   4. **CORS** — an origin that is not on the list never gets a permissive header,
  *      so a browser cannot read a response from a page on another site.
- *   4. **validation** — every body and query is checked and stripped of unknown
+ *   5. **validation** — every body and query is checked and stripped of unknown
  *      properties before a handler sees it.
  *
  * ## CORS and credentials
@@ -57,6 +60,10 @@ export function configureApp(app: NestExpressApplication, config: ConfigService)
       crossOriginEmbedderPolicy: false,
     }),
   );
+
+  // First, so every later layer — including a guard that rejects the request —
+  // is logged with a correlation id, and the response always carries one.
+  app.use(requestContextMiddleware);
 
   // Must run before the guards: they read `req.cookies`.
   app.use(cookieParser());

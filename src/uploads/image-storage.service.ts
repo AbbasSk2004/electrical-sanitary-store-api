@@ -10,6 +10,18 @@ export interface StoredImage {
 }
 
 /**
+ * Hard ceiling on one provider upload.
+ *
+ * The image host is a third party: a request it accepts but never answers would
+ * otherwise hold a Node socket and an in-flight HTTP request until the platform's
+ * timeout, with the owner staring at a spinner. Ten seconds is already generous
+ * for a 5 MB image on a domestic connection; past it, failing cleanly is the only
+ * useful outcome. Matched by the client-side timeout in `lib/api/admin/uploads.ts`,
+ * so neither end waits on the other.
+ */
+const UPLOAD_TIMEOUT_MS = 10_000;
+
+/**
  * Image storage.
  *
  * Binary image data never goes into MySQL: a product photo is hundreds of
@@ -51,6 +63,19 @@ export class ImageStorageService {
     this.assertEnabled();
 
     const result = await new Promise<UploadApiResponse>((resolve, reject) => {
+      let settled = false;
+
+      // Resolve or reject exactly once: the provider callback and the timeout can
+      // both be in flight, and whichever loses must be ignored.
+      const finish = (complete: () => void) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        complete();
+      };
+
       const stream = cloudinary.uploader.upload_stream(
         {
           folder,
@@ -66,16 +91,28 @@ export class ImageStorageService {
             // Reject with an `Error` (never a bare object): the caller wraps
             // `error.message`, and an unhandled non-Error rejection loses the
             // stack trace that would explain the failure.
-            reject(
-              error instanceof Error
-                ? error
-                : new Error(typeof error === 'string' ? error : 'Cloudinary returned no result'),
+            finish(() =>
+              reject(
+                error instanceof Error
+                  ? error
+                  : new Error(typeof error === 'string' ? error : 'Cloudinary returned no result'),
+              ),
             );
             return;
           }
-          resolve(uploaded);
+          finish(() => resolve(uploaded));
         },
       );
+
+      // `timer` is declared after the callback that reads it, which is safe:
+      // both the provider callback and this timeout fire asynchronously, once the
+      // whole statement below has run.
+      const timer = setTimeout(() => {
+        // Abort the request instead of only giving up on the promise: an
+        // abandoned socket is exactly the resource this timeout exists to free.
+        stream.destroy(new Error('Cloudinary upload exceeded its time budget'));
+        finish(() => reject(new Error('انتهت مهلة رفع الصورة (10 ثوانٍ). حاول مرة أخرى.')));
+      }, UPLOAD_TIMEOUT_MS);
 
       stream.end(buffer);
     });

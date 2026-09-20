@@ -11,9 +11,10 @@ import {
   Min,
 } from 'class-validator';
 
+import { trimOrUndefined } from '../../common/utils/transform.util';
+import { IsCloudinaryPublicId, IsImageUrl } from '../../common/validators/image.decorator';
 import { MoneyField } from '../../common/validators/money.decorator';
 import { CountedQuantityField } from '../../common/validators/quantity.decorator';
-import { trimOrUndefined } from '../../common/utils/transform.util';
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -160,15 +161,13 @@ export class UpdateProductDto {
 
 export class AddProductImageDto {
   @Transform(trim)
-  @IsString({ message: 'رابط الصورة يجب أن يكون نصاً' })
-  @MaxLength(500, { message: 'رابط الصورة طويل جداً (الحد 500 حرف)' })
+  @IsImageUrl()
   imageUrl!: string;
 
   /** Cloudinary public id, when the image came from `POST /admin/uploads/image`. */
   @IsOptional()
-  @Transform(trim)
-  @IsString()
-  @MaxLength(255)
+  @Transform(trimOrUndefined)
+  @IsCloudinaryPublicId()
   publicId?: string;
 
   @IsOptional()
@@ -203,15 +202,12 @@ export class UpdateProductImageDto {
  */
 export class ReplaceProductImageDto {
   @Transform(trim)
-  @IsString({ message: 'رابط الصورة يجب أن يكون نصاً' })
-  @IsNotEmpty({ message: 'رابط الصورة مطلوب' })
-  @MaxLength(500, { message: 'رابط الصورة طويل جداً (الحد 500 حرف)' })
+  @IsImageUrl()
   imageUrl!: string;
 
   /** Cloudinary public id of the replacement; omitted for an external URL. */
   @IsOptional()
-  @Transform(trim)
-  @IsString()
-  @MaxLength(255)
+  @Transform(trimOrUndefined)
+  @IsCloudinaryPublicId()
   publicId?: string;
 }

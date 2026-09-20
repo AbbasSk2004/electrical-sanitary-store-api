@@ -12,14 +12,11 @@
  */
 
 import { parseDurationToMs } from '../common/utils/duration.util';
+import { COOKIE_SAME_SITE_VALUES } from './configuration';
 
 const MIN_JWT_SECRET_LENGTH = 32;
 
-const REQUIRED_VARIABLES = [
-  'DATABASE_URL',
-  'JWT_SECRET',
-  'CORS_ORIGINS',
-] as const;
+const REQUIRED_VARIABLES = ['DATABASE_URL', 'JWT_SECRET', 'CORS_ORIGINS'] as const;
 
 const CLOUDINARY_KEYS = [
   'CLOUDINARY_CLOUD_NAME',
@@ -42,6 +39,109 @@ const FORBIDDEN_SECRET_PLACEHOLDERS = [
   'secret',
   'password',
 ];
+
+/**
+ * Cookie safety rules that only bind in production.
+ *
+ * A `Secure` cookie is the one thing standing between the shop's session token
+ * and anyone on the same network, so production must not be bootable with it
+ * explicitly disabled. Local HTTP development is untouched: `Secure` would mean
+ * the browser discards the cookie over `http://localhost`, so the environment
+ * check is what keeps the strictness from breaking `npm run start:dev`.
+ */
+function describeValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return value.toString();
+  }
+  return JSON.stringify(value) ?? 'undefined';
+}
+
+function validateCookies(env: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  const isProduction = env.NODE_ENV === 'production';
+
+  // Mirrors `loadConfiguration`: unset derives from NODE_ENV.
+  let secure = isProduction;
+
+  if (env.COOKIE_SECURE !== undefined) {
+    const normalized = describeValue(env.COOKIE_SECURE).toLowerCase();
+    if (normalized === 'true' || normalized === 'false') {
+      secure = normalized === 'true';
+    } else {
+      errors.push(
+        `  • COOKIE_SECURE must be "true" or "false" (got "${describeValue(env.COOKIE_SECURE)}").`,
+      );
+    }
+  }
+
+  if (isProduction && secure === false) {
+    errors.push(
+      '  • COOKIE_SECURE=false is not allowed in production: the session cookie would travel ' +
+        'over plain HTTP. Leave it unset to derive Secure from NODE_ENV, or set it to true.',
+    );
+  }
+
+  if (env.COOKIE_SAME_SITE !== undefined) {
+    const sameSite = describeValue(env.COOKIE_SAME_SITE).toLowerCase();
+
+    if (!COOKIE_SAME_SITE_VALUES.includes(sameSite as (typeof COOKIE_SAME_SITE_VALUES)[number])) {
+      errors.push(
+        `  • COOKIE_SAME_SITE must be one of ${COOKIE_SAME_SITE_VALUES.join(', ')} (got "${describeValue(env.COOKIE_SAME_SITE)}").`,
+      );
+    } else if (sameSite === 'none' && !secure) {
+      errors.push(
+        '  • COOKIE_SAME_SITE=none requires a Secure cookie — browsers reject SameSite=None ' +
+          'without it. Set COOKIE_SECURE=true.',
+      );
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Pool sizing is a correctness constraint, not a preference: the product of
+ * `connectionLimit` and the number of running instances must stay below the
+ * database's `max_connections`, or connections start being refused under load.
+ */
+function validatePool(env: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+
+  const positive = [
+    ['DATABASE_POOL_SIZE', 5],
+    ['DATABASE_CONNECT_TIMEOUT_MS', 10_000],
+  ] as const;
+
+  for (const [name] of positive) {
+    if (env[name] === undefined) {
+      continue;
+    }
+    const value = Number(env[name]);
+    if (!Number.isInteger(value) || value < 1) {
+      errors.push(`  • ${name} must be a positive integer (got "${describeValue(env[name])}").`);
+    }
+  }
+
+  if (env.DATABASE_POOL_MIN_IDLE !== undefined) {
+    const minIdle = Number(env.DATABASE_POOL_MIN_IDLE);
+    if (!Number.isInteger(minIdle) || minIdle < 0) {
+      errors.push(
+        `  • DATABASE_POOL_MIN_IDLE must be a non-negative integer (got "${describeValue(env.DATABASE_POOL_MIN_IDLE)}").`,
+      );
+    } else if (
+      env.DATABASE_POOL_SIZE !== undefined &&
+      Number.isInteger(Number(env.DATABASE_POOL_SIZE)) &&
+      minIdle > Number(env.DATABASE_POOL_SIZE)
+    ) {
+      errors.push('  • DATABASE_POOL_MIN_IDLE cannot exceed DATABASE_POOL_SIZE.');
+    }
+  }
+
+  return errors;
+}
 
 export function validateEnvironment(raw: Record<string, unknown>): Record<string, unknown> {
   const errors: string[] = [];
@@ -135,6 +235,9 @@ export function validateEnvironment(raw: Record<string, unknown>): Record<string
         `or none of them. Missing: ${missing.join(', ')}.`,
     );
   }
+
+  errors.push(...validateCookies(env));
+  errors.push(...validatePool(env));
 
   if (errors.length > 0) {
     throw new Error(

@@ -1,6 +1,8 @@
-import { Body, Controller, Get, Patch } from '@nestjs/common';
+import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 
+import { ADMIN_SETTINGS_THROTTLE } from '../common/constants/throttle.constants';
 import { ResponseMessage } from '../common/decorators/response-message.decorator';
 import { AdminStoreSettings } from './dto/store-settings.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
@@ -25,6 +27,8 @@ export class SettingsController {
   }
 
   @Patch()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: ADMIN_SETTINGS_THROTTLE })
   @ResponseMessage('Settings saved successfully')
   @ApiOperation({ summary: 'Update store settings (partial update)' })
   update(@Body() dto: UpdateSettingsDto): Promise<AdminStoreSettings> {

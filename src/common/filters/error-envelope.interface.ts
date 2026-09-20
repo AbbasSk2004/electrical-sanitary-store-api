@@ -16,4 +16,9 @@ export interface ErrorEnvelope {
   /** Request path, useful when reading logs. */
   path: string;
   timestamp: string;
+  /**
+   * Correlation id for this request, also printed in the server's access and
+   * error logs. Safe to show: it is a random UUID, never a credential.
+   */
+  requestId: string;
 }

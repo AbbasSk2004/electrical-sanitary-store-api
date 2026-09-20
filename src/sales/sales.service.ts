@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import { Prisma, StockMovementType } from '@prisma/client';
 
-import { STOCK_REFERENCE_TYPES } from '../common/constants/stock.constants';
+import {
+  STOCK_REFERENCE_TYPES,
+  STOCK_TRANSACTION_OPTIONS,
+} from '../common/constants/stock.constants';
 import {
   buildPaginatedResult,
   PaginatedResult,
@@ -158,7 +161,9 @@ export class SalesService {
             referenceType: STOCK_REFERENCE_TYPES.sale,
             referenceId: sale.id,
           },
-          product.name,
+          // `product` was read FOR UPDATE at the top of this transaction, so its
+          // quantity is current and the ledger need not read the row back.
+          { productLabel: product.name, lockedQuantity: product.stockQuantity },
         );
       }
 
@@ -173,7 +178,7 @@ export class SalesService {
           lineTotal: line.lineTotal.toString(),
         })),
       };
-    });
+    }, STOCK_TRANSACTION_OPTIONS);
 
     const sale = await this.findOne(result.saleId);
 
@@ -413,7 +418,7 @@ export class SalesService {
       }
 
       return saleReturn.id;
-    });
+    }, STOCK_TRANSACTION_OPTIONS);
 
     return this.findOneReturn(returnId);
   }

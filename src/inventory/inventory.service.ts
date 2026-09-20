@@ -149,10 +149,10 @@ export class InventoryService {
    */
   async createAdjustment(dto: CreateAdjustmentDto): Promise<AdjustmentResult> {
     return this.prisma.$transaction(async (tx) => {
-      const product = await tx.product.findUnique({
-        where: { id: dto.productId },
-        select: { id: true, name: true, stockQuantity: true },
-      });
+      // A locking read, not a plain one: `previousQuantity` is the number the
+      // correction is measured against, so it must be the latest committed value
+      // and must not be free to change before the write below.
+      const [product] = await this.stockLedger.lockProductsForStockChange(tx, [dto.productId]);
 
       if (!product) {
         throw new NotFoundException('المنتج غير موجود');
@@ -189,7 +189,8 @@ export class InventoryService {
                 referenceType: STOCK_REFERENCE_TYPES.adjustment,
                 reason: dto.reason,
               },
-              product.name,
+              // Read under FOR UPDATE above, so the resulting balance is arithmetic.
+              { productLabel: product.name, lockedQuantity: previousQuantity },
             );
 
       return {

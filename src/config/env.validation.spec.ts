@@ -149,4 +149,74 @@ describe('validateEnvironment', () => {
     expect('COOKIE_DOMAIN' in result).toBe(false);
     expect(result.DATABASE_URL).toBe(VALID_ENVIRONMENT.DATABASE_URL);
   });
+
+  describe('production cookie safety', () => {
+    const PRODUCTION = { ...VALID_ENVIRONMENT, NODE_ENV: 'production' };
+
+    it('refuses to run in production with COOKIE_SECURE explicitly false', () => {
+      expect(() => validateEnvironment({ ...PRODUCTION, COOKIE_SECURE: 'false' })).toThrow(
+        /COOKIE_SECURE=false is not allowed in production/,
+      );
+    });
+
+    it('accepts production with Secure left unset, derived from NODE_ENV', () => {
+      expect(() => validateEnvironment({ ...PRODUCTION, COOKIE_SAME_SITE: 'none' })).not.toThrow();
+    });
+
+    it('allows an insecure cookie only outside production', () => {
+      expect(() =>
+        validateEnvironment({ ...VALID_ENVIRONMENT, COOKIE_SECURE: 'false' }),
+      ).not.toThrow();
+    });
+
+    it('requires Secure when SameSite=None, at any environment', () => {
+      expect(() =>
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          COOKIE_SECURE: 'false',
+          COOKIE_SAME_SITE: 'none',
+        }),
+      ).toThrow(/requires a Secure cookie/);
+    });
+
+    it('rejects a SameSite value the browser would not understand', () => {
+      expect(() =>
+        validateEnvironment({ ...VALID_ENVIRONMENT, COOKIE_SAME_SITE: 'never' }),
+      ).toThrow(/COOKIE_SAME_SITE must be one of/);
+    });
+
+    it('rejects a COOKIE_SECURE value that is neither true nor false', () => {
+      expect(() => validateEnvironment({ ...VALID_ENVIRONMENT, COOKIE_SECURE: 'yes' })).toThrow(
+        /COOKIE_SECURE must be "true" or "false"/,
+      );
+    });
+  });
+
+  describe('connection pool sizing', () => {
+    it('rejects a non-integer pool size', () => {
+      expect(() =>
+        validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_POOL_SIZE: 'many' }),
+      ).toThrow(/DATABASE_POOL_SIZE must be a positive integer/);
+    });
+
+    it('rejects minimumIdle greater than the pool size', () => {
+      expect(() =>
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          DATABASE_POOL_SIZE: '2',
+          DATABASE_POOL_MIN_IDLE: '5',
+        }),
+      ).toThrow(/DATABASE_POOL_MIN_IDLE cannot exceed/);
+    });
+
+    it('accepts a well-formed pool configuration', () => {
+      expect(() =>
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          DATABASE_POOL_SIZE: '5',
+          DATABASE_POOL_MIN_IDLE: '1',
+        }),
+      ).not.toThrow();
+    });
+  });
 });

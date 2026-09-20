@@ -1,22 +1,29 @@
 import {
   BadGatewayException,
   BadRequestException,
+  Body,
   Controller,
   FileTypeValidator,
+  HttpCode,
+  HttpStatus,
   MaxFileSizeValidator,
   ParseFilePipe,
   Post,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 
 import {
   ALLOWED_IMAGE_MIME_PATTERN,
   MAX_IMAGE_UPLOAD_BYTES,
 } from '../common/constants/upload.constants';
+import { ADMIN_UPLOAD_THROTTLE } from '../common/constants/throttle.constants';
 import { ResponseMessage } from '../common/decorators/response-message.decorator';
+import { DiscardImageDto } from './dto/discard-image.dto';
 import { ImageStorageService, StoredImage } from './image-storage.service';
 
 /**
@@ -43,6 +50,8 @@ export class UploadsController {
 
   @Post('image')
   @UseInterceptors(FileInterceptor('file'))
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: ADMIN_UPLOAD_THROTTLE })
   @ApiConsumes('multipart/form-data')
   @ResponseMessage('Image uploaded successfully')
   @ApiOperation({ summary: 'Upload an image and receive its URL and provider id' })
@@ -73,5 +82,23 @@ export class UploadsController {
       // our request was fine, a dependency was not.
       throw new BadGatewayException(`The image could not be stored: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * Best-effort removal of an asset the browser uploaded but could not save.
+   *
+   * Answers 200 even when the provider delete fails: the caller is already
+   * handling a failure, and telling it that the cleanup also failed changes
+   * nothing it can do. The provider logs the orphaned id instead.
+   */
+  @Post('image/discard')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: ADMIN_UPLOAD_THROTTLE })
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Upload discarded')
+  @ApiOperation({ summary: 'Delete an uploaded image that was never saved' })
+  async discardImage(@Body() dto: DiscardImageDto): Promise<{ discarded: true }> {
+    await this.imageStorage.delete(dto.publicId);
+    return { discarded: true };
   }
 }

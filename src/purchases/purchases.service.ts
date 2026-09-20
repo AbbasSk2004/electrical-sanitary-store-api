@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import { Prisma, StockMovementType } from '@prisma/client';
 
-import { STOCK_REFERENCE_TYPES } from '../common/constants/stock.constants';
+import {
+  STOCK_REFERENCE_TYPES,
+  STOCK_TRANSACTION_OPTIONS,
+} from '../common/constants/stock.constants';
 import {
   buildPaginatedResult,
   PaginatedResult,
@@ -149,7 +152,7 @@ export class PurchasesService {
       }
 
       return { purchaseId: purchase.id, costUpdates, supplierName: supplier.name };
-    });
+    }, STOCK_TRANSACTION_OPTIONS);
 
     const purchase = await this.findOne(result.purchaseId);
 
@@ -345,12 +348,17 @@ export class PurchasesService {
             referenceId: purchaseReturn.id,
             reason: dto.reason,
           },
-          `${product.name} (purchase return)`,
+          // Read FOR UPDATE earlier in this transaction, so the resulting quantity
+          // is known without another read.
+          {
+            productLabel: `${product.name} (purchase return)`,
+            lockedQuantity: product.stockQuantity,
+          },
         );
       }
 
       return purchaseReturn.id;
-    });
+    }, STOCK_TRANSACTION_OPTIONS);
 
     return this.findOneReturn(returnId);
   }

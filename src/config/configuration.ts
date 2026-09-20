@@ -78,6 +78,21 @@ export interface AppConfiguration {
    */
   host: string;
   databaseUrl: string;
+  /**
+   * Driver connection-pool sizing.
+   *
+   * Derived from `DATABASE_URL` at runtime by `withPoolSettings`; see
+   * `src/prisma/database-url.util.ts` for why the values travel as URL parameters.
+   * The product `connectionLimit × instances` must stay comfortably below the
+   * database's `max_connections`, which is why the limit is configurable rather
+   * than a constant. This deployment runs a single Cloud Run instance
+   * (`max-instances=1`), so the ceiling is simply `connectionLimit`.
+   */
+  databasePool: {
+    connectionLimit: number;
+    minimumIdle: number;
+    connectTimeoutMs: number;
+  };
   cors: { origins: string[] };
   jwt: JwtConfig;
   cookie: CookieConfig;
@@ -115,6 +130,14 @@ export function loadConfiguration(): AppConfiguration {
     port: Number(process.env.PORT) || readEnvInt('PORT', 3001),
     host: readEnv('HOST') ?? '0.0.0.0',
     databaseUrl: readEnv('DATABASE_URL') as string,
+    databasePool: {
+      // Five is enough for several concurrent requests. With `max-instances=1`
+      // there is exactly one process holding connections, so five is the whole
+      // footprint — far below the server's `max_connections`.
+      connectionLimit: readEnvInt('DATABASE_POOL_SIZE', 5),
+      minimumIdle: readEnvInt('DATABASE_POOL_MIN_IDLE', 1),
+      connectTimeoutMs: readEnvInt('DATABASE_CONNECT_TIMEOUT_MS', 10_000),
+    },
     cors: {
       // Trailing slashes are stripped so `https://shop.com/` and `https://shop.com`
       // compare equal — an origin never carries a trailing slash.

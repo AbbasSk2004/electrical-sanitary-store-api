@@ -1,5 +1,7 @@
 import { Transform } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Matches, MaxLength, Min, ValidateIf } from 'class-validator';
+
+import { IsCloudinaryPublicId, IsImageUrl } from '../../common/validators/image.decorator';
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -35,8 +37,8 @@ export class UpdateSettingsDto {
 
   @IsOptional()
   @Transform(trim)
-  @IsString()
-  @MaxLength(500, { message: 'رابط الشعار طويل جداً (الحد 500 حرف)' })
+  @ValidateIf((_object, value: unknown) => value !== '')
+  @IsImageUrl()
   logoUrl?: string;
 
   /**
@@ -49,8 +51,8 @@ export class UpdateSettingsDto {
    */
   @IsOptional()
   @Transform(trim)
-  @IsString()
-  @MaxLength(255, { message: 'معرّف الشعار طويل جداً (الحد 255 حرف)' })
+  @ValidateIf((_object, value: unknown) => value !== '')
+  @IsCloudinaryPublicId()
   logoPublicId?: string;
 
   /**
@@ -63,8 +65,7 @@ export class UpdateSettingsDto {
   @Transform(trim)
   @IsString()
   @Matches(/^$|^\d{7,15}$/, {
-    message:
-      'رقم واتساب يجب أن يتكون من 7 إلى 15 رقماً مع رمز الدولة، مثل 96170123456 (أرقام فقط)',
+    message: 'رقم واتساب يجب أن يتكون من 7 إلى 15 رقماً مع رمز الدولة، مثل 96170123456 (أرقام فقط)',
   })
   whatsappNumber?: string;
 

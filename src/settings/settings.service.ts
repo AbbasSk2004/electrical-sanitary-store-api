@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { DEFAULT_SETTINGS, SETTING_KEYS, SettingKey } from '../common/constants/settings.constants';
 import { PrismaService } from '../prisma/prisma.service';
@@ -52,27 +53,7 @@ export class SettingsService {
 
   /** All settings, with seeded defaults filling any key that was never written. */
   async getAdminSettings(): Promise<AdminStoreSettings> {
-    const values = await this.readValues();
-
-    return {
-      storeName: values[SETTING_KEYS.storeName],
-      tagline: values[SETTING_KEYS.storeTagline],
-      description: values[SETTING_KEYS.storeDescription],
-      logoUrl: values[SETTING_KEYS.storeLogoUrl],
-      whatsappNumber: values[SETTING_KEYS.storeWhatsappNumber],
-      phone: values[SETTING_KEYS.storePhone],
-      email: values[SETTING_KEYS.storeEmail],
-      address: values[SETTING_KEYS.storeAddress],
-      openingHours: values[SETTING_KEYS.storeOpeningHours],
-      currencyCode: values[SETTING_KEYS.currencyCode],
-      currencySymbol: values[SETTING_KEYS.currencySymbol],
-      social: {
-        facebook: values[SETTING_KEYS.socialFacebook],
-        instagram: values[SETTING_KEYS.socialInstagram],
-      },
-      defaultMinimumStock: Number.parseInt(values[SETTING_KEYS.defaultMinimumStock], 10) || 0,
-      logoPublicId: values[SETTING_KEYS.storeLogoPublicId],
-    };
+    return this.toAdminSettings(await this.readValues());
   }
 
   /**
@@ -82,25 +63,7 @@ export class SettingsService {
    * credential value is ever loaded into memory on this path.
    */
   async getPublicSettings(): Promise<PublicStoreSettings> {
-    const values = await this.readValues();
-
-    return {
-      storeName: values[SETTING_KEYS.storeName],
-      tagline: values[SETTING_KEYS.storeTagline],
-      description: values[SETTING_KEYS.storeDescription],
-      logoUrl: values[SETTING_KEYS.storeLogoUrl],
-      whatsappNumber: values[SETTING_KEYS.storeWhatsappNumber],
-      phone: values[SETTING_KEYS.storePhone],
-      email: values[SETTING_KEYS.storeEmail],
-      address: values[SETTING_KEYS.storeAddress],
-      openingHours: values[SETTING_KEYS.storeOpeningHours],
-      currencyCode: values[SETTING_KEYS.currencyCode],
-      currencySymbol: values[SETTING_KEYS.currencySymbol],
-      social: {
-        facebook: values[SETTING_KEYS.socialFacebook],
-        instagram: values[SETTING_KEYS.socialInstagram],
-      },
-    };
+    return this.toPublicSettings(await this.readValues());
   }
 
   /**
@@ -124,12 +87,23 @@ export class SettingsService {
   async update(dto: UpdateSettingsDto): Promise<AdminStoreSettings> {
     const current = await this.readValues();
 
-    const writes = WRITABLE_FIELDS.filter(({ field }) => dto[field] !== undefined).map(
-      ({ field, key }) => ({
-        key,
-        value: String(dto[field]),
-      }),
-    );
+    // Only the keys whose value actually differs are written. The form sends a
+    // snapshot of what the owner typed, which is usually identical to what is
+    // already stored; issuing an UPDATE for those rows would be pure write
+    // amplification across a high-latency link.
+    const changed = new Map<SettingKey, string>();
+
+    for (const { field, key } of WRITABLE_FIELDS) {
+      const incoming = dto[field];
+      if (incoming === undefined) {
+        continue;
+      }
+
+      const value = String(incoming);
+      if (value !== current[key]) {
+        changed.set(key, value);
+      }
+    }
 
     const previousPublicId = current[SETTING_KEYS.storeLogoPublicId].trim() || null;
     const logoUrlChanged =
@@ -143,26 +117,46 @@ export class SettingsService {
           : previousPublicId;
 
     if (dto.logoUrl !== undefined || dto.logoPublicId !== undefined) {
-      writes.push({ key: SETTING_KEYS.storeLogoPublicId, value: nextPublicId ?? '' });
+      const storedPublicId = nextPublicId ?? '';
+      if (storedPublicId !== current[SETTING_KEYS.storeLogoPublicId]) {
+        changed.set(SETTING_KEYS.storeLogoPublicId, storedPublicId);
+      }
     }
 
-    if (writes.length > 0) {
-      await this.prisma.$transaction(
-        writes.map((write) =>
-          this.prisma.setting.upsert({
-            where: { key: write.key },
-            create: { key: write.key, value: write.value },
-            update: { value: write.value },
-          }),
-        ),
-      );
+    // Nothing to persist: report the settings as they are. This is what makes a
+    // save that changed nothing cost one read instead of a write round trip per
+    // field.
+    if (changed.size === 0) {
+      return this.toAdminSettings(current);
     }
+
+    // One statement for every changed key, whatever the count.
+    //
+    // Prisma's `upsert` compiles to three statements on MySQL (existence check,
+    // write, read-back), so writing fifteen settings was ~45 round trips — more
+    // than the transaction default allowed and the reason this endpoint answered
+    // 500 with a P2028 timeout. `INSERT ... ON DUPLICATE KEY UPDATE` is one
+    // statement with the same create-or-update semantics. Keys come from the
+    // `SETTING_KEYS` allow-list and values are bound parameters, so nothing an
+    // owner types is ever interpolated into the SQL text.
+    const assignments = [...changed.entries()].map(
+      ([key, value]) => Prisma.sql`(${key}, ${value}, NOW(3))`,
+    );
+
+    await this.prisma.$executeRaw(
+      Prisma.sql`
+        INSERT INTO settings (key, value, updated_at)
+        VALUES ${Prisma.join(assignments)}
+        ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)
+      `,
+    );
 
     if (previousPublicId && previousPublicId !== nextPublicId) {
       await this.imageStorage.delete(previousPublicId);
     }
 
-    return this.getAdminSettings();
+    // The written values are known here, so there is no reason to read them back.
+    return this.toAdminSettings({ ...current, ...Object.fromEntries(changed) });
   }
 
   /**
@@ -180,5 +174,35 @@ export class SettingsService {
     }
 
     return values;
+  }
+
+  /** Typed admin projection, including the fields the storefront never sees. */
+  private toAdminSettings(values: Record<SettingKey, string>): AdminStoreSettings {
+    return {
+      ...this.toPublicSettings(values),
+      defaultMinimumStock: Number.parseInt(values[SETTING_KEYS.defaultMinimumStock], 10) || 0,
+      logoPublicId: values[SETTING_KEYS.storeLogoPublicId],
+    };
+  }
+
+  /** Typed public projection. Reads only the public allow-list, never a private key. */
+  private toPublicSettings(values: Record<SettingKey, string>): PublicStoreSettings {
+    return {
+      storeName: values[SETTING_KEYS.storeName],
+      tagline: values[SETTING_KEYS.storeTagline],
+      description: values[SETTING_KEYS.storeDescription],
+      logoUrl: values[SETTING_KEYS.storeLogoUrl],
+      whatsappNumber: values[SETTING_KEYS.storeWhatsappNumber],
+      phone: values[SETTING_KEYS.storePhone],
+      email: values[SETTING_KEYS.storeEmail],
+      address: values[SETTING_KEYS.storeAddress],
+      openingHours: values[SETTING_KEYS.storeOpeningHours],
+      currencyCode: values[SETTING_KEYS.currencyCode],
+      currencySymbol: values[SETTING_KEYS.currencySymbol],
+      social: {
+        facebook: values[SETTING_KEYS.socialFacebook],
+        instagram: values[SETTING_KEYS.socialInstagram],
+      },
+    };
   }
 }

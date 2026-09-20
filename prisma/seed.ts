@@ -59,15 +59,7 @@ const SEED_SUPPLIERS = [
   { name: 'دار الصحية ش.م.ل', phone: '013456789', address: 'جل الديب، المتن' },
 ];
 
-const SEED_EXPENSE_CATEGORIES = [
-  'إيجار',
-  'كهرباء',
-  'ماء',
-  'إنترنت',
-  'نقل',
-  'صيانة',
-  'أخرى',
-];
+const SEED_EXPENSE_CATEGORIES = ['إيجار', 'كهرباء', 'ماء', 'إنترنت', 'نقل', 'صيانة', 'أخرى'];
 
 interface SeedProduct {
   sku: string;
@@ -174,8 +166,7 @@ const SEED_PRODUCTS: SeedProduct[] = [
     sellingPrice: '19.00',
     minimumStock: 12,
     openingStockQuantity: 38,
-    description:
-      'كشاف LED بقدرة 36 واط، 120 سم، أبيض محايد 4000K. يغني عن وحدة فلورسنت 2×36 واط.',
+    description: 'كشاف LED بقدرة 36 واط، 120 سم، أبيض محايد 4000K. يغني عن وحدة فلورسنت 2×36 واط.',
     category: 'إنارة',
   },
   {

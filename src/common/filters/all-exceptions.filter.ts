@@ -42,9 +42,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
       ...(errors ? { errors } : {}),
       path: request.url,
       timestamp: new Date().toISOString(),
+      requestId: request.requestId ?? 'unknown',
     };
 
     response.status(status).json(body);
+  }
+
+  /**
+   * The request line as it is safe to log: path only.
+   *
+   * A query string is attacker- and user-controlled text and can carry a customer
+   * name or a search term, so it never reaches a log file — the same rule the
+   * access logger follows.
+   */
+  private logPath(request: Request): string {
+    return (request.originalUrl ?? request.url).split('?')[0];
   }
 
   private describe(
@@ -59,9 +71,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return this.fromPrismaError(exception, request);
     }
 
-    const label = `${request.method} ${request.url}`;
     this.logger.error(
-      `Unhandled error on ${label}`,
+      `Unhandled error on ${request.method} ${this.logPath(request)} rid=${request.requestId ?? 'unknown'}`,
       exception instanceof Error ? exception.stack : String(exception),
     );
 
@@ -134,9 +145,26 @@ export class AllExceptionsFilter implements ExceptionFilter {
           message: 'One of the provided values is too long.',
         };
       }
+      case 'P2028': {
+        // The database took longer than the transaction budget allowed. The
+        // statement ran under a held-open transaction and was rolled back, so
+        // nothing partial was written. A timeout is our dependency responding
+        // too slowly, not a client mistake — 503 says so, where a 500 would read
+        // as a bug in the request. The detail (which is volume, not content) is
+        // logged with the correlation id so a recurrence is traceable.
+        this.logger.error(
+          `Database transaction timed out on ${request.method} ${this.logPath(request)} ` +
+            `rid=${request.requestId ?? 'unknown'}: ${exception.message}`,
+        );
+        return {
+          status: HttpStatus.SERVICE_UNAVAILABLE,
+          message: 'The database took too long to respond. Nothing was saved — please try again.',
+        };
+      }
       default: {
         this.logger.error(
-          `Prisma error ${exception.code} on ${request.method} ${request.url}: ${exception.message}`,
+          `Prisma error ${exception.code} on ${request.method} ${this.logPath(request)} ` +
+            `rid=${request.requestId ?? 'unknown'}: ${exception.message}`,
         );
         return {
           status: HttpStatus.INTERNAL_SERVER_ERROR,

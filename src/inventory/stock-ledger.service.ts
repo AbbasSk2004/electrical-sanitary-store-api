@@ -20,6 +20,22 @@ export interface StockMovementResult {
   quantityAfter: number;
 }
 
+/**
+ * What a decrease may optionally tell the ledger about the row it already read.
+ *
+ * `lockedQuantity` is the on-hand quantity as read **inside this transaction
+ * under `FOR UPDATE`**. A caller that holds that lock knows the exact value the
+ * conditional update will produce (no other transaction can change the row
+ * before the transaction ends), so the ledger can record it without reading the
+ * row back — one fewer round trip per line. A caller that has not locked the row
+ * omits it and the ledger reads the result back instead.
+ */
+export interface DecreaseStockContext {
+  /** Fallback label for the "insufficient stock" message. */
+  productLabel?: string;
+  lockedQuantity?: number;
+}
+
 /** A product row read under a row lock, for a stock-affecting calculation. */
 export interface LockedProduct {
   id: string;
@@ -148,7 +164,7 @@ export class StockLedgerService {
   async decreaseStock(
     tx: Prisma.TransactionClient,
     input: StockMovementInput,
-    productLabel?: string,
+    context: DecreaseStockContext = {},
   ): Promise<StockMovementResult> {
     if (input.quantity <= 0) {
       throw new ConflictException('حركة النقصان تتطلب كمية موجبة');
@@ -171,7 +187,7 @@ export class StockLedgerService {
         select: { name: true, stockQuantity: true },
       });
 
-      const label = current?.name ?? productLabel ?? input.productId;
+      const label = current?.name ?? context.productLabel ?? input.productId;
       const available = current?.stockQuantity ?? 0;
 
       throw new ConflictException(
@@ -179,16 +195,24 @@ export class StockLedgerService {
       );
     }
 
-    const after = await tx.product.findUniqueOrThrow({
-      where: { id: input.productId },
-      select: { stockQuantity: true },
-    });
+    // When the caller locked this row earlier in the transaction, the post-update
+    // value is arithmetic rather than a read: the lock guarantees no one else has
+    // changed it in between.
+    const quantityAfter =
+      context.lockedQuantity === undefined
+        ? (
+            await tx.product.findUniqueOrThrow({
+              where: { id: input.productId },
+              select: { stockQuantity: true },
+            })
+          ).stockQuantity
+        : context.lockedQuantity - input.quantity;
 
     // The ledger stores a *signed* quantity: an outflow is negative. The public
     // API of this method takes a positive magnitude because "decrease stock by 5"
     // is how callers think; the sign is applied here so that summing the ledger
     // for a product always reproduces its on-hand quantity.
-    return this.record(tx, { ...input, quantity: -input.quantity }, after.stockQuantity);
+    return this.record(tx, { ...input, quantity: -input.quantity }, quantityAfter);
   }
 
   /**

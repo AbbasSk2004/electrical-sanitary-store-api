@@ -35,7 +35,9 @@ async function bootstrap(): Promise<void> {
   // listens on 127.0.0.1 is unreachable from the platform's reverse proxy.
   await app.listen(port, host);
 
-  logger.log(`API listening on http://${host}:${port}/api (${config.getOrThrow<string>('nodeEnv')})`);
+  logger.log(
+    `API listening on http://${host}:${port}/api (${config.getOrThrow<string>('nodeEnv')})`,
+  );
   if (!isProduction) {
     logger.log(`API documentation: http://localhost:${port}/api/docs`);
   }
