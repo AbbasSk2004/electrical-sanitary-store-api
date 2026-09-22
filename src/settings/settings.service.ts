@@ -139,15 +139,21 @@ export class SettingsService {
     // statement with the same create-or-update semantics. Keys come from the
     // `SETTING_KEYS` allow-list and values are bound parameters, so nothing an
     // owner types is ever interpolated into the SQL text.
+    //
+    // Identifiers are backticked because `key` is a *reserved word* in MySQL: in
+    // identifier position it is a hard syntax error (1064), not a warning, so the
+    // unquoted form failed every save with "check the manual ... near 'key, value,
+    // updated_at)'". `value` and `updated_at` are quoted with it — `value` is only
+    // non-reserved by MySQL's grace, and the statement reads better with one rule.
     const assignments = [...changed.entries()].map(
       ([key, value]) => Prisma.sql`(${key}, ${value}, NOW(3))`,
     );
 
     await this.prisma.$executeRaw(
       Prisma.sql`
-        INSERT INTO settings (key, value, updated_at)
+        INSERT INTO \`settings\` (\`key\`, \`value\`, \`updated_at\`)
         VALUES ${Prisma.join(assignments)}
-        ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)
+        ON DUPLICATE KEY UPDATE \`value\` = VALUES(\`value\`), \`updated_at\` = VALUES(\`updated_at\`)
       `,
     );
 
