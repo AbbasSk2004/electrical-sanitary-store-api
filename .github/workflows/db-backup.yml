@@ -13,10 +13,12 @@ jobs:
       - name: Install MariaDB/MySQL Client & Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y mariadb-client gpg
+          sudo apt-get install -y mariadb-client gpg python3-pip
 
       - name: Dump, Compress, and Encrypt Database
         run: |
+          set -o pipefail
+
           TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
           BACKUP_FILENAME="db_backup_${TIMESTAMP}.sql.gz"
           ENCRYPTED_FILENAME="${BACKUP_FILENAME}.gpg"
@@ -37,11 +39,12 @@ jobs:
 
           echo "ENCRYPTED_FILENAME=$ENCRYPTED_FILENAME" >> $GITHUB_ENV
 
-      - name: Upload to Backblaze B2
-        uses: jakejarvis/backblaze-b2-action@master
+      - name: Upload to Backblaze B2 via Official CLI
         env:
-          B2_APPKEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPKEY: ${{ secrets.B2_APPLICATION_KEY }}
-          B2_BUCKET: ${{ secrets.B2_BUCKET_NAME }}
-        with:
-          args: upload-file ${{ secrets.B2_BUCKET_NAME }} ${{ env.ENCRYPTED_FILENAME }} backups/${{ env.ENCRYPTED_FILENAME }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+        run: |
+          python3 -m pip install --upgrade --break-system-packages b2
+          b2 account authorize "$B2_APPLICATION_KEY_ID" "$B2_APPLICATION_KEY"
+          b2 file upload "$B2_BUCKET_NAME" "${{ env.ENCRYPTED_FILENAME }}" "backups/${{ env.ENCRYPTED_FILENAME }}"
