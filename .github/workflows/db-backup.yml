@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Install MariaDB/MySQL Client, GPG, and Rclone
+      - name: Install MariaDB/MySQL Client & Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y mariadb-client gpg rclone
+          sudo apt-get install -y mariadb-client gpg python3-pip
 
       - name: Dump, Compress, and Encrypt Database
         run: |
@@ -39,20 +39,12 @@ jobs:
 
           echo "ENCRYPTED_FILENAME=$ENCRYPTED_FILENAME" >> $GITHUB_ENV
 
-      - name: Upload to Google Drive via Rclone
+      - name: Upload to Backblaze B2 via Official CLI
         env:
-          GDRIVE_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
-          RCLONE_CONFIG_GDRIVE_TYPE: drive
-          RCLONE_CONFIG_GDRIVE_SCOPE: drive
-          RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
         run: |
-          # Store credentials in a private temporary file and remove it on exit.
-          SA_FILE=$(mktemp "${RUNNER_TEMP}/gdrive-sa.XXXXXX.json")
-          trap 'rm -f -- "$SA_FILE"' EXIT
-          printf '%s' "$GDRIVE_JSON" > "$SA_FILE"
-
-          # Complete the environment-based gdrive remote configuration.
-          export RCLONE_CONFIG_GDRIVE_SERVICE_ACCOUNT_FILE="$SA_FILE"
-
-          echo "Uploading to Google Drive..."
-          rclone copyto "$ENCRYPTED_FILENAME" "gdrive:/$ENCRYPTED_FILENAME"
+          python3 -m pip install --upgrade --break-system-packages b2
+          b2 account authorize "$B2_APPLICATION_KEY_ID" "$B2_APPLICATION_KEY"
+          b2 file upload "$B2_BUCKET_NAME" "${{ env.ENCRYPTED_FILENAME }}" "backups/${{ env.ENCRYPTED_FILENAME }}"
