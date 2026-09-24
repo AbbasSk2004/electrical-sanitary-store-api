@@ -39,11 +39,10 @@ jobs:
           # Export variables for the next step
           echo "ENCRYPTED_FILENAME=$ENCRYPTED_FILENAME" >> $GITHUB_ENV
 
-      - name: Upload to Backblaze B2
-        uses: jakejarvis/backblaze-b2-action@v1.6.0
+     - name: Upload to Backblaze B2
+        uses: jakejarvis/backblaze-b2-action@master
         env:
           B2_APP_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APP_KEY: ${{ secrets.B2_APPLICATION_KEY }}
-          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
         with:
           args: upload-file ${{ secrets.B2_BUCKET_NAME }} ${{ env.ENCRYPTED_FILENAME }} backups/${{ env.ENCRYPTED_FILENAME }}
