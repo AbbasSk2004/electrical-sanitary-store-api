@@ -1,0 +1,49 @@
+name: Automated Database Backup
+
+on:
+  schedule:
+    # Runs every day at 2:00 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch: # Allows manual trigger from GitHub UI anytime
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install MariaDB/MySQL Client & Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mariadb-client gpg
+
+      - name: Dump, Compress, and Encrypt Database
+        run: |
+          TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
+          BACKUP_FILENAME="db_backup_${TIMESTAMP}.sql.gz"
+          ENCRYPTED_FILENAME="${BACKUP_FILENAME}.gpg"
+
+          echo "Dumping database..."
+          mysqldump \
+            --host="${{ secrets.DB_HOST }}" \
+            --port="${{ secrets.DB_PORT }}" \
+            --user="${{ secrets.DB_USER }}" \
+            --password="${{ secrets.DB_PASSWORD }}" \
+            --single-transaction \
+            --quick \
+            --lock-tables=false \
+            "${{ secrets.DB_NAME }}" | gzip -9 > "$BACKUP_FILENAME"
+
+          echo "Encrypting backup..."
+          gpg --symmetric --batch --passphrase "${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}" -o "$ENCRYPTED_FILENAME" "$BACKUP_FILENAME"
+
+          # Export variables for the next step
+          echo "ENCRYPTED_FILENAME=$ENCRYPTED_FILENAME" >> $GITHUB_ENV
+
+      - name: Upload to Backblaze B2
+        uses: jakejarvis/backblaze-b2-action@v1.6.0
+        env:
+          B2_APP_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APP_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+        with:
+          args: upload-file ${{ secrets.B2_BUCKET_NAME }} ${{ env.ENCRYPTED_FILENAME }} backups/${{ env.ENCRYPTED_FILENAME }}
