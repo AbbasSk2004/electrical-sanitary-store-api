@@ -2,9 +2,8 @@ name: Automated Database Backup
 
 on:
   schedule:
-    # Runs every day at 2:00 AM UTC
     - cron: '0 2 * * *'
-  workflow_dispatch: # Allows manual trigger from GitHub UI anytime
+  workflow_dispatch:
 
 jobs:
   backup:
@@ -36,10 +35,9 @@ jobs:
           echo "Encrypting backup..."
           gpg --symmetric --batch --passphrase "${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}" -o "$ENCRYPTED_FILENAME" "$BACKUP_FILENAME"
 
-          # Export variables for the next step
           echo "ENCRYPTED_FILENAME=$ENCRYPTED_FILENAME" >> $GITHUB_ENV
 
-     - name: Upload to Backblaze B2
+      - name: Upload to Backblaze B2
         uses: jakejarvis/backblaze-b2-action@master
         env:
           B2_APP_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
