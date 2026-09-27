@@ -1,0 +1,72 @@
+name: Keep Aiven Database Awake
+
+# Aiven's free-tier MySQL is powered down when it sees no activity, and waking it
+# takes longer than one pool acquisition — the first requests after a sleep fail
+# with `pool timeout … (active=0 idle=0)`. The retry logic in
+# `src/prisma/prisma.service.ts` rides out a cold start at boot, but nothing saves
+# a request that arrives *after* the service has gone to sleep. This workflow keeps
+# the service counted as active so that case does not arise.
+#
+# Scheduled workflows are best-effort: GitHub queues them and can delay them under
+# load, so read the cadence as "roughly every 30 minutes", not a guarantee.
+#
+# 30 minutes rather than 15 is a billing decision, not a technical one. Each run is
+# billed a 1-minute minimum, so 15-minute slots cost ~2,880 minutes a month against
+# the 2,000 included with a private repository: the workflow would stop running
+# around day 21 and the database would start sleeping again. 30-minute slots are
+# ~1,440. Do not tighten this without checking the allowance.
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  # Lets the connection be proved on demand instead of waiting for the schedule.
+  workflow_dispatch:
+
+jobs:
+  ping:
+    name: SELECT 1
+    runs-on: ubuntu-latest
+    # A ping is one query. Without a cap, a connection that is accepted and then
+    # black-holed would hold the runner until GitHub's multi-hour default.
+    timeout-minutes: 5
+
+    env:
+      DB_HOST: mysql-24062147-abbasskaiki404-2f0c.g.aivencloud.com
+      DB_PORT: '23503'
+      DB_USER: avnadmin
+      # Spelled out rather than read from `secrets.DB_NAME`, which the backup
+      # workflow uses: that secret's value cannot be checked from here, and this
+      # must be `store_db` — never Aiven's `defaultdb` placeholder, which holds an
+      # unrelated schema.
+      DB_NAME: store_db
+
+    steps:
+      - name: Install MySQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-client
+          mysql --version
+
+      - name: Ping database
+        env:
+          # Passed through the environment rather than as `--password=`: an
+          # argument is readable in the process list by every other process on the
+          # runner, and the client warns about it.
+          MYSQL_PWD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          # `--ssl-mode=REQUIRED` is MySQL's own spelling: encrypt the connection
+          # without verifying the server certificate, so Aiven's CA is not needed.
+          # The MariaDB client — which the backup workflow installs — rejects this
+          # flag outright, hence `mysql-client` here. Do not swap the two.
+          mysql \
+            --host="$DB_HOST" \
+            --port="$DB_PORT" \
+            --user="$DB_USER" \
+            --ssl-mode=REQUIRED \
+            --connect-timeout=10 \
+            --table \
+            --execute="SELECT 1;" \
+            "$DB_NAME"
+
+          echo "Ping succeeded at $(date -u +%Y-%m-%dT%H:%M:%SZ)"

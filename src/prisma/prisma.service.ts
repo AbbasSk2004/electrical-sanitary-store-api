@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '@prisma/client';
@@ -48,8 +48,39 @@ import { withPoolSettings } from './database-url.util';
  * tested deployment change, not a speculative edit, so it is left as the gap
  * this comment records rather than a silent half-fix.
  */
+/**
+ * The slice of a Prisma error that carries the driver adapter's own message.
+ *
+ * Typed structurally rather than imported: it is not part of Prisma's public
+ * error surface, so this is a best-effort read with a safe fallback below.
+ */
+interface DriverAdapterError {
+  meta?: { driverAdapterError?: { cause?: { originalMessage?: string } } };
+}
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+  /**
+   * Boot-time connection budget.
+   *
+   * A managed database that has been idle can be asleep when the API starts, and
+   * can take longer than a single pool acquisition to wake. Five attempts five
+   * seconds apart give a cold start about a minute to answer before the process
+   * refuses to boot — which is the correct outcome: an API that cannot reach its
+   * database has nothing useful to serve, and failing at deploy time is far
+   * cheaper to notice than failing per request.
+   *
+   * Worst case is `CONNECT_ATTEMPTS × acquireTimeout + 4 × delay`, so it scales
+   * with `acquireTimeout`: at the driver default of 10s that is ~70 seconds, and
+   * at the 60s recommended for a free tier it is ~5 minutes. Lower
+   * `CONNECT_ATTEMPTS` if failing fast on a genuine outage matters more than
+   * maximum patience with a cold start.
+   */
+  private static readonly CONNECT_ATTEMPTS = 5;
+  private static readonly CONNECT_RETRY_DELAY_MS = 5_000;
+
+  private readonly logger = new Logger(PrismaService.name);
+
   constructor(config: ConfigService) {
     const pool = config.getOrThrow<{
       connectionLimit: number;
@@ -65,8 +96,41 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     });
   }
 
+  /**
+   * Opens the pool, retrying while the database is still waking up.
+   *
+   * `$connect()` alone is deliberately not treated as proof of life. The MariaDB
+   * adapter's capability probe catches its own failure, so `$connect()` resolves
+   * even against a host that refuses every connection — verified against a dead
+   * endpoint, which it reports as success. A real round trip is what actually
+   * fails, and therefore what is worth retrying; without it this loop would be
+   * dead code and the first request after boot would carry the error instead.
+   */
   async onModuleInit(): Promise<void> {
-    await this.$connect();
+    for (let attempt = 1; attempt <= PrismaService.CONNECT_ATTEMPTS; attempt++) {
+      try {
+        await this.$connect();
+        await this.$queryRaw`SELECT 1`;
+        return;
+      } catch (error) {
+        if (attempt === PrismaService.CONNECT_ATTEMPTS) {
+          this.logger.error(
+            `Database unreachable after ${PrismaService.CONNECT_ATTEMPTS} attempts.`,
+          );
+          throw error;
+        }
+
+        const reason = PrismaService.describe(error);
+
+        this.logger.warn(
+          `Database might be sleeping, retrying in ${
+            PrismaService.CONNECT_RETRY_DELAY_MS / 1000
+          } seconds... (attempt ${attempt}/${PrismaService.CONNECT_ATTEMPTS}: ${reason})`,
+        );
+
+        await new Promise((resolve) => setTimeout(resolve, PrismaService.CONNECT_RETRY_DELAY_MS));
+      }
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -84,5 +148,29 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     } catch {
       return false;
     }
+  }
+
+  /**
+   * The informative line from a Prisma connection error.
+   *
+   * Prisma wraps the driver's failure in a paragraph whose first lines are blank
+   * and then name the query — all noise in a boot log, and taking the first line
+   * verbatim yields an empty string. The adapter's own message is the part that
+   * says *why*: `pool timeout: … (active=0 idle=0)` when the database never
+   * answered, or `connect ECONNREFUSED` when nothing is listening at all.
+   */
+  private static describe(error: unknown): string {
+    const cause = (error as DriverAdapterError | null)?.meta?.driverAdapterError?.cause
+      ?.originalMessage;
+
+    if (typeof cause === 'string' && cause !== '') {
+      return cause.split('\n')[0];
+    }
+
+    if (error instanceof Error) {
+      return error.message.split('\n').find((line) => line.trim() !== '') ?? error.message;
+    }
+
+    return String(error);
   }
 }
