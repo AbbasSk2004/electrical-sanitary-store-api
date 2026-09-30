@@ -8,11 +8,16 @@ on:
 jobs:
   backup:
     runs-on: ubuntu-latest
-    # Needed by the keepalive step at the end of this job to reset the repository's
-    # 60-day inactivity timer via the Actions API. Any scope not listed here is
-    # `none` for this job; the token is not used for anything else in it.
+    # `actions: write` is for the keepalive step at the end of this job, which
+    # resets the repository's 60-day inactivity timer via the Actions API.
+    #
+    # `contents: read` is not optional: declaring `permissions` sets every omitted
+    # scope to `none`, and without `contents` the runner cannot resolve and
+    # download the third-party action, failing in "Getting action download info"
+    # with "Repository access blocked".
     permissions:
       actions: write
+      contents: read
 
     steps:
       - name: Install MariaDB/MySQL Client & Tools

@@ -25,12 +25,17 @@ jobs:
   ping:
     name: SELECT 1
     runs-on: ubuntu-latest
-    # The keepalive step below calls the Actions API to reset this repository's
-    # 60-day inactivity timer, which is what needs `actions: write`. Declaring any
-    # scope here drops every unlisted one to `none` for this job; nothing in it
-    # uses the token for anything else, so the narrowed default is harmless.
+    # `actions: write` is for the keepalive step below, which resets this
+    # repository's 60-day inactivity timer over the Actions API.
+    #
+    # `contents: read` is not optional. Declaring `permissions` sets every scope
+    # you leave out to `none`, and the runner needs `contents` to resolve and
+    # download the third-party actions this job uses: without it the run dies
+    # before the first step, in "Getting action download info", with "Repository
+    # access blocked". Read, not write — nothing here writes to the repository.
     permissions:
       actions: write
+      contents: read
     # A ping is one query. Without a cap, a connection that is accepted and then
     # black-holed would hold the runner until GitHub's multi-hour default.
     timeout-minutes: 5
