@@ -54,6 +54,53 @@ jobs:
           b2 account authorize "$B2_APPLICATION_KEY_ID" "$B2_APPLICATION_KEY"
           b2 file upload "$B2_BUCKET_NAME" "${{ env.ENCRYPTED_FILENAME }}" "backups/${{ env.ENCRYPTED_FILENAME }}"
 
+      - name: Prune Old Backups (Keep 2 Most Recent)
+        env:
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+        run: |
+          set -euo pipefail
+
+          # Already authenticated: `b2 account authorize` above cached the
+          # credentials in the runner's local b2 store, which this step shares.
+          # Re-passing the key would re-authorize on each of the calls below.
+          #
+          # `b2 ls` prints full object names in lexicographic order, one per line.
+          # The dump step stamps them `db_backup_%Y-%m-%d_%H-%M-%S.sql.gz.gpg` —
+          # zero-padded and biggest-unit-first — so that order is also
+          # chronological and the last two lines are the newest backups. Listed
+          # WITHOUT `--versions` so a stale hide marker cannot be miscounted as a
+          # backup; the deletes below use `--versions` so it cannot hold space.
+          if ! listing=$(b2 ls -r "b2://$B2_BUCKET_NAME/backups/"); then
+            echo "::error::Could not list backups/ in $B2_BUCKET_NAME; nothing pruned."
+            exit 1
+          fi
+
+          backups=()
+          while IFS= read -r name; do
+            case "$name" in
+              backups/db_backup_*.sql.gz.gpg) backups+=("$name") ;;
+              '') ;;
+              *) echo "Ignoring unrecognized object: $name" >&2 ;;
+            esac
+          done <<< "$listing"
+
+          # An empty bucket or a first run lands here, so this is a normal exit,
+          # not an error: with two or fewer backups nothing is older than what we
+          # are keeping.
+          total=${#backups[@]}
+          echo "Found $total backup(s) in backups/."
+          if (( total <= 2 )); then
+            echo "Nothing to prune."
+            exit 0
+          fi
+
+          # Every entry except the last two, which are the newest.
+          for (( i = 0; i < total - 2; i++ )); do
+            name="${backups[$i]}"
+            echo "Deleting $name"
+            b2 rm --versions --no-progress "b2://$B2_BUCKET_NAME/$name"
+          done
+
       # `always()` so a failed dump or upload does not also silently suspend the
       # cron trigger — we want the daily run to keep firing and keep alerting.
       - name: Keep GitHub Actions Alive
