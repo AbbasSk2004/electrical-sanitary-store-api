@@ -1,119 +1,127 @@
-name: Automated Database Backup
+name: Automated PostgreSQL Backup
 
+# Prepared locally. Enable POSTGRES_BACKUPS_ENABLED only after approved cutover,
+# secret configuration, and a successful manual restore-verification run.
 on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: postgres-backup
+  cancel-in-progress: false
+
 jobs:
   backup:
-    runs-on: ubuntu-latest
-    # `actions: write` is what the keepalive step at the end of this job needs: it
-    # resets the repository's 60-day inactivity timer by calling the
-    # enable-workflow API.
-    #
-    # `contents: read` is no longer required — no third-party action is downloaded
-    # any more — but it is a read-only scope on a job-scoped token, so it stays
-    # rather than being re-tightened for no real gain.
+    if: vars.POSTGRES_BACKUPS_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       actions: write
       contents: read
+    services:
+      recovery:
+        # Match PostgreSQL 18 and the source's ICU root collation version
+        # 153.128. Trixie ICU 76.1 uses UCA 16, as does local ICU 77.1.
+        # Keep the explicit distro tag; strict reconciliation rejects drift.
+        image: postgres:18-trixie
+        env:
+          POSTGRES_USER: restore_verifier
+          POSTGRES_PASSWORD: disposable-ci-restore-only
+          POSTGRES_DB: backup_restore_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U restore_verifier -d backup_restore_test"
+          --health-interval 10s --health-timeout 5s --health-retries 5
 
     steps:
-      - name: Install MariaDB/MySQL Client & Tools
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install matching PostgreSQL client and backup tools
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y mariadb-client gpg python3-pip
+          sudo apt-get install -y postgresql-common gpg python3-pip
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18
+          npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Dump, Compress, and Encrypt Database
+      - name: Create archive and verify a full restore
+        env:
+          PG_BACKUP_DATABASE_URL: ${{ secrets.POSTGRES_BACKUP_DATABASE_URL }}
+          AIVEN_CA_PEM: ${{ secrets.POSTGRES_CA_PEM }}
+          RESTORE_TEST_DATABASE_URL: postgresql://restore_verifier:disposable-ci-restore-only@127.0.0.1:5432/backup_restore_test?sslmode=disable
+          PG_BIN_DIR: /usr/lib/postgresql/18/bin
         run: |
-          set -o pipefail
+          set -euo pipefail
+          umask 077
+          test -n "$PG_BACKUP_DATABASE_URL"
+          test -n "$AIVEN_CA_PEM"
+          printf '%s\n' "$AIVEN_CA_PEM" > "$RUNNER_TEMP/aiven-ca.pem"
+          export DATABASE_SSL_CA_FILE="$RUNNER_TEMP/aiven-ca.pem"
+          timestamp=$(date -u +'%Y-%m-%dT%H-%M-%SZ')
+          archive="postgres_${timestamp}.dump"
+          node scripts/postgres-backup.mjs backup --file "backups/$archive"
+          node scripts/postgres-backup.mjs verify-restore --file "backups/$archive"
+          echo "BACKUP_ARCHIVE=$archive" >> "$GITHUB_ENV"
 
-          TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
-          BACKUP_FILENAME="db_backup_${TIMESTAMP}.sql.gz"
-          ENCRYPTED_FILENAME="${BACKUP_FILENAME}.gpg"
+      - name: Encrypt verified archive and evidence
+        env:
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$BACKUP_ENCRYPTION_PASSPHRASE"
+          tar -cf "$RUNNER_TEMP/verified-backup.tar" -C backups \
+            "$BACKUP_ARCHIVE" "$BACKUP_ARCHIVE.sha256" "$BACKUP_ARCHIVE.json" "$BACKUP_ARCHIVE.restore-verified.json"
+          encrypted="${BACKUP_ARCHIVE}.tar.gpg"
+          printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" | gpg \
+            --symmetric --cipher-algo AES256 --batch --pinentry-mode loopback \
+            --passphrase-fd 0 --output "backups/$encrypted" "$RUNNER_TEMP/verified-backup.tar"
+          (cd backups && sha256sum "$encrypted" > "$encrypted.sha256")
+          echo "ENCRYPTED_FILENAME=$encrypted" >> "$GITHUB_ENV"
 
-          echo "Dumping database..."
-          mysqldump \
-            --host="${{ secrets.DB_HOST }}" \
-            --port="${{ secrets.DB_PORT }}" \
-            --user="${{ secrets.DB_USER }}" \
-            --password="${{ secrets.DB_PASSWORD }}" \
-            --single-transaction \
-            --quick \
-            --lock-tables=false \
-            "${{ secrets.DB_NAME }}" | gzip -9 > "$BACKUP_FILENAME"
-
-          echo "Encrypting backup..."
-          gpg --symmetric --batch --passphrase "${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}" -o "$ENCRYPTED_FILENAME" "$BACKUP_FILENAME"
-
-          echo "ENCRYPTED_FILENAME=$ENCRYPTED_FILENAME" >> $GITHUB_ENV
-
-      - name: Upload to Backblaze B2 via Official CLI
+      - name: Upload encrypted backup to existing Backblaze B2 bucket
         env:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
         run: |
+          set -euo pipefail
           python3 -m pip install --upgrade --break-system-packages b2
-          b2 account authorize "$B2_APPLICATION_KEY_ID" "$B2_APPLICATION_KEY"
-          b2 file upload "$B2_BUCKET_NAME" "${{ env.ENCRYPTED_FILENAME }}" "backups/${{ env.ENCRYPTED_FILENAME }}"
+          b2 account authorize
+          b2 file upload "$B2_BUCKET_NAME" "backups/$ENCRYPTED_FILENAME" "backups/postgresql/$ENCRYPTED_FILENAME"
+          b2 file upload "$B2_BUCKET_NAME" "backups/$ENCRYPTED_FILENAME.sha256" "backups/postgresql/$ENCRYPTED_FILENAME.sha256"
 
-      - name: Prune Old Backups (Keep 2 Most Recent)
+      - name: Preserve two newest PostgreSQL backups
         env:
           B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
         run: |
           set -euo pipefail
-
-          # Already authenticated: `b2 account authorize` above cached the
-          # credentials in the runner's local b2 store, which this step shares.
-          # Re-passing the key would re-authorize on each of the calls below.
-          #
-          # `b2 ls` prints full object names in lexicographic order, one per line.
-          # The dump step stamps them `db_backup_%Y-%m-%d_%H-%M-%S.sql.gz.gpg` —
-          # zero-padded and biggest-unit-first — so that order is also
-          # chronological and the last two lines are the newest backups. Listed
-          # WITHOUT `--versions` so a stale hide marker cannot be miscounted as a
-          # backup; the deletes below use `--versions` so it cannot hold space.
-          if ! listing=$(b2 ls -r "b2://$B2_BUCKET_NAME/backups/"); then
-            echo "::error::Could not list backups/ in $B2_BUCKET_NAME; nothing pruned."
-            exit 1
-          fi
-
+          # The historical MySQL prefix is never listed or pruned here.
+          listing=$(b2 ls -r "b2://$B2_BUCKET_NAME/backups/postgresql/")
           backups=()
           while IFS= read -r name; do
             case "$name" in
-              backups/db_backup_*.sql.gz.gpg) backups+=("$name") ;;
+              backups/postgresql/postgres_*.dump.tar.gpg) backups+=("$name") ;;
               '') ;;
-              *) echo "Ignoring unrecognized object: $name" >&2 ;;
+              *) echo 'Ignoring an object outside the PostgreSQL archive pattern.' >&2 ;;
             esac
           done <<< "$listing"
-
-          # An empty bucket or a first run lands here, so this is a normal exit,
-          # not an error: with two or fewer backups nothing is older than what we
-          # are keeping.
-          total=${#backups[@]}
-          echo "Found $total backup(s) in backups/."
-          if (( total <= 2 )); then
-            echo "Nothing to prune."
-            exit 0
+          if (( ${#backups[@]} > 2 )); then
+            mapfile -t sorted < <(printf '%s\n' "${backups[@]}" | LC_ALL=C sort)
+            for (( i=0; i<${#sorted[@]}-2; i++ )); do
+              b2 rm --versions --no-progress "b2://$B2_BUCKET_NAME/${sorted[$i]}"
+              b2 rm --versions --no-progress "b2://$B2_BUCKET_NAME/${sorted[$i]}.sha256"
+            done
           fi
 
-          # Every entry except the last two, which are the newest.
-          for (( i = 0; i < total - 2; i++ )); do
-            name="${backups[$i]}"
-            echo "Deleting $name"
-            b2 rm --versions --no-progress "b2://$B2_BUCKET_NAME/$name"
-          done
-
-      # GitHub disables `schedule` triggers after 60 days without repository
-      # activity. `PUT .../enable` resets that timer, and is why `actions: write`
-      # is granted above; a read-only GET would not, since the timer counts
-      # repository activity rather than API traffic.
-      #
-      # `always()` so a failed dump or upload does not also silently suspend the
-      # cron trigger — we want the daily run to keep firing and keep alerting.
-      - name: Keep GitHub Actions Alive
+      - name: Keep GitHub schedule active
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -123,4 +131,3 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/db-backup.yml/enable"
-          echo "Reset the 60-day inactivity timer for db-backup.yml."

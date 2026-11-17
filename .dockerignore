@@ -13,6 +13,20 @@ coverage
 .env.*
 !.env.example
 
+# Private migration archives, credentials, TLS certificates and test clusters.
+backups
+scripts/output
+scripts/tmp
+*.dump
+*.dump.*
+*.sql.gz
+*.gpg
+*.pem
+*.crt
+*.key
+.migration_dump.sql
+.postgres-test/
+
 test
 *.log
 npm-debug.log*

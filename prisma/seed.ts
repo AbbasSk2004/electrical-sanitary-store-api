@@ -1,8 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
-import { PrismaMariaDb } from '@prisma/adapter-mariadb';
-import { PrismaClient } from '@prisma/client';
+import { PrismaService } from '../src/prisma/prisma.service';
 
 import { AppModule } from '../src/app.module';
 import { AuthService } from '../src/auth/auth.service';
@@ -328,9 +327,7 @@ async function seed(): Promise<void> {
   });
 
   const config = app.get(ConfigService);
-  const prisma = new PrismaClient({
-    adapter: new PrismaMariaDb(config.getOrThrow<string>('databaseUrl')),
-  });
+  const prisma = app.get(PrismaService);
 
   try {
     const existingProducts = await prisma.product.count();
@@ -662,7 +659,6 @@ async function seed(): Promise<void> {
     logger.log('storefront\'s "Order via WhatsApp" button sends nothing anywhere.');
     logger.log('──────────────────────────────────────────────────────────────');
   } finally {
-    await prisma.$disconnect();
     await app.close();
   }
 }

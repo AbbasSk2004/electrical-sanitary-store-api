@@ -12,6 +12,7 @@
  */
 
 import { parseDurationToMs } from '../common/utils/duration.util';
+import { postgresPoolConfig } from '../prisma/database-url.util';
 import { COOKIE_SAME_SITE_VALUES } from './configuration';
 
 const MIN_JWT_SECRET_LENGTH = 32;
@@ -122,6 +123,8 @@ function validatePool(env: Record<string, unknown>): string[] {
     const value = Number(env[name]);
     if (!Number.isInteger(value) || value < 1) {
       errors.push(`  • ${name} must be a positive integer (got "${describeValue(env[name])}").`);
+    } else if (name === 'DATABASE_POOL_SIZE' && value > 5) {
+      errors.push('  • DATABASE_POOL_SIZE must not exceed 5 per process on the Aiven Free plan.');
     }
   }
 
@@ -132,14 +135,37 @@ function validatePool(env: Record<string, unknown>): string[] {
         `  • DATABASE_POOL_MIN_IDLE must be a non-negative integer (got "${describeValue(env.DATABASE_POOL_MIN_IDLE)}").`,
       );
     } else if (
-      env.DATABASE_POOL_SIZE !== undefined &&
-      Number.isInteger(Number(env.DATABASE_POOL_SIZE)) &&
-      minIdle > Number(env.DATABASE_POOL_SIZE)
+      Number.isInteger(Number(env.DATABASE_POOL_SIZE ?? 5)) &&
+      minIdle > Number(env.DATABASE_POOL_SIZE ?? 5)
     ) {
       errors.push('  • DATABASE_POOL_MIN_IDLE cannot exceed DATABASE_POOL_SIZE.');
     }
   }
 
+  return errors;
+}
+
+function validateDatabase(env: Record<string, unknown>): string[] {
+  if (env.DATABASE_URL === undefined) return [];
+  const errors: string[] = [];
+  try {
+    const config = postgresPoolConfig(
+      describeValue(env.DATABASE_URL),
+      { connectionLimit: 5, minimumIdle: 0, connectTimeoutMs: 10_000 },
+      env.DATABASE_SSL_CA_FILE === undefined ? undefined : describeValue(env.DATABASE_SSL_CA_FILE),
+      env.DATABASE_SSL_CA_PEM === undefined ? undefined : describeValue(env.DATABASE_SSL_CA_PEM),
+    );
+    const url = new URL(config.connectionString!);
+    if (!url.hostname || !url.pathname.slice(1)) {
+      errors.push('  • DATABASE_URL must name a PostgreSQL host and database.');
+    }
+  } catch {
+    errors.push(
+      '  • DATABASE_URL must be a valid PostgreSQL URL. Remote databases require ' +
+        'sslmode=verify-full and exactly one valid CA certificate from DATABASE_SSL_CA_PEM, ' +
+        'DATABASE_SSL_CA_FILE or sslrootcert.',
+    );
+  }
   return errors;
 }
 
@@ -238,6 +264,7 @@ export function validateEnvironment(raw: Record<string, unknown>): Record<string
 
   errors.push(...validateCookies(env));
   errors.push(...validatePool(env));
+  errors.push(...validateDatabase(env));
 
   if (errors.length > 0) {
     throw new Error(

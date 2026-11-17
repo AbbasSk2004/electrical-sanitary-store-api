@@ -3,27 +3,14 @@ steps:
     args:
       - 'build'
       - '-t'
-      - 'us-central1-docker.pkg.dev/$PROJECT_ID/store-backend/store-backend:$COMMIT_SHA'
+      - 'gcr.io/$PROJECT_ID/github.com/abbassk2004/store-backend:$COMMIT_SHA'
       - '.'
 
-  - name: 'gcr.io/cloud-builders/docker'
-    args:
-      - 'push'
-      - 'us-central1-docker.pkg.dev/$PROJECT_ID/store-backend/store-backend:$COMMIT_SHA'
-
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
-    entrypoint: gcloud
-    args:
-      - 'run'
-      - 'deploy'
-      - 'store-backend'
-      - '--image'
-      - 'us-central1-docker.pkg.dev/$PROJECT_ID/store-backend/store-backend:$COMMIT_SHA'
-      - '--region'
-      - 'us-central1'
-      - '--platform'
-      - 'managed'
-      - '--quiet'
+# Build into the existing image repository. Deploy the new image and its
+# PostgreSQL configuration together as a no-traffic revision, then verify it
+# before explicitly promoting traffic. A build must not change production.
+images:
+  - 'gcr.io/$PROJECT_ID/github.com/abbassk2004/store-backend:$COMMIT_SHA'
 
 options:
   logging: CLOUD_LOGGING_ONLY

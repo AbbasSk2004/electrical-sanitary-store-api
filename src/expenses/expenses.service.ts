@@ -252,7 +252,7 @@ export class ExpensesService {
         total: money(row._sum.amount ?? 0).toFixed(2),
         count: row._count._all,
       }))
-      .sort((a, b) => Number(b.total) - Number(a.total));
+      .sort((a, b) => new Prisma.Decimal(b.total).comparedTo(a.total));
   }
 
   /** Total spend in a range. One aggregate, used by the profit report. */

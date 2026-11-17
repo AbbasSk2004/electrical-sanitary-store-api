@@ -78,15 +78,14 @@ export interface AppConfiguration {
    */
   host: string;
   databaseUrl: string;
+  databaseSslCaFile?: string;
+  databaseSslCaPem?: string;
   /**
    * Driver connection-pool sizing.
    *
-   * Derived from `DATABASE_URL` at runtime by `withPoolSettings`; see
-   * `src/prisma/database-url.util.ts` for why the values travel as URL parameters.
-   * The product `connectionLimit × instances` must stay comfortably below the
-   * database's `max_connections`, which is why the limit is configurable rather
-   * than a constant. This deployment runs a single Cloud Run instance
-   * (`max-instances=1`), so the ceiling is simply `connectionLimit`.
+   * Five per process leaves room within Aiven Free's 20 connections for
+   * overlapping deployment revisions, migrations, backups and administration.
+   * Keep Cloud Run max-instances=1 per revision and budget all live processes.
    */
   databasePool: {
     connectionLimit: number;
@@ -130,12 +129,12 @@ export function loadConfiguration(): AppConfiguration {
     port: Number(process.env.PORT) || readEnvInt('PORT', 3001),
     host: readEnv('HOST') ?? '0.0.0.0',
     databaseUrl: readEnv('DATABASE_URL') as string,
+    databaseSslCaFile: readEnv('DATABASE_SSL_CA_FILE'),
+    databaseSslCaPem: readEnv('DATABASE_SSL_CA_PEM'),
     databasePool: {
-      // Five is enough for several concurrent requests. With `max-instances=1`
-      // there is exactly one process holding connections, so five is the whole
-      // footprint — far below the server's `max_connections`.
+      // Reserve room for old/new revisions plus backup and administrative work.
       connectionLimit: readEnvInt('DATABASE_POOL_SIZE', 5),
-      minimumIdle: readEnvInt('DATABASE_POOL_MIN_IDLE', 1),
+      minimumIdle: readEnvInt('DATABASE_POOL_MIN_IDLE', 0),
       connectTimeoutMs: readEnvInt('DATABASE_CONNECT_TIMEOUT_MS', 10_000),
     },
     cors: {

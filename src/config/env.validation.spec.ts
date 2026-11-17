@@ -1,3 +1,8 @@
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { rootCertificates } from 'node:tls';
+import { loadConfiguration } from './configuration';
 import { validateEnvironment } from './env.validation';
 
 /**
@@ -6,7 +11,7 @@ import { validateEnvironment } from './env.validation';
  * or a wildcard origin.
  */
 const VALID_ENVIRONMENT = {
-  DATABASE_URL: 'mysql://root@127.0.0.1:3306/store_db',
+  DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:5432/store_db',
   JWT_SECRET: 'a'.repeat(48),
   CORS_ORIGINS: 'http://localhost:3000',
   // ADMIN_USERNAME / ADMIN_PASSWORD are seed-only and deliberately not required
@@ -15,6 +20,24 @@ const VALID_ENVIRONMENT = {
 };
 
 describe('validateEnvironment', () => {
+  let certificateDirectory: string;
+  let caFile: string;
+  let invalidCaFile: string;
+
+  beforeAll(() => {
+    certificateDirectory = mkdtempSync(join(tmpdir(), 'store-env-validation-'));
+    caFile = join(certificateDirectory, 'ca.pem');
+    invalidCaFile = join(certificateDirectory, 'invalid.pem');
+    writeFileSync(caFile, rootCertificates[0]);
+    writeFileSync(invalidCaFile, 'not a certificate');
+  });
+
+  afterAll(() => {
+    unlinkSync(caFile);
+    unlinkSync(invalidCaFile);
+    rmdirSync(certificateDirectory);
+  });
+
   it('accepts a complete environment', () => {
     expect(() => validateEnvironment({ ...VALID_ENVIRONMENT })).not.toThrow();
   });
@@ -217,6 +240,139 @@ describe('validateEnvironment', () => {
           DATABASE_POOL_MIN_IDLE: '1',
         }),
       ).not.toThrow();
+    });
+
+    it('keeps a five-connection per-process ceiling for the Free plan', () => {
+      expect(() => validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_POOL_SIZE: '6' })).toThrow(
+        /must not exceed 5/,
+      );
+    });
+
+    it('validates minimumIdle against the default pool size when no size is set', () => {
+      expect(() =>
+        validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_POOL_MIN_IDLE: '6' }),
+      ).toThrow(/DATABASE_POOL_MIN_IDLE cannot exceed/);
+      expect(() =>
+        validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_POOL_MIN_IDLE: '0' }),
+      ).not.toThrow();
+    });
+
+    it.each(['0', '-1', '1.5', 'NaN'])(
+      'rejects invalid connection timeout %s',
+      (DATABASE_CONNECT_TIMEOUT_MS) => {
+        expect(() =>
+          validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_CONNECT_TIMEOUT_MS }),
+        ).toThrow(/DATABASE_CONNECT_TIMEOUT_MS must be a positive integer/);
+      },
+    );
+  });
+
+  describe('PostgreSQL connection safety', () => {
+    it.each([
+      'mysql://user:private-fixture-value@host/db',
+      'not a URL',
+      'postgresql://user@localhost',
+      'postgresql://user@aiven.example/db',
+      'postgresql://user@aiven.example/db?sslmode=disable',
+      'postgresql://user@aiven.example/db?sslmode=require',
+    ])('rejects incompatible or insecure connection configuration', (DATABASE_URL) => {
+      expect(() => validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_URL })).toThrow(
+        /DATABASE_URL/,
+      );
+    });
+
+    it('accepts certificate-verified remote TLS with the configured CA file', () => {
+      expect(() =>
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          DATABASE_URL: 'postgresql://user@aiven.example/db?sslmode=verify-full',
+          DATABASE_SSL_CA_FILE: caFile,
+        }),
+      ).not.toThrow();
+    });
+
+    it('accepts certificate-verified remote TLS with a multiline runtime PEM value', () => {
+      expect(() =>
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          DATABASE_URL: 'postgresql://user@aiven.example/db?sslmode=verify-full',
+          DATABASE_SSL_CA_PEM: rootCertificates[0],
+        }),
+      ).not.toThrow();
+    });
+
+    it('passes the multiline PEM into the typed runtime configuration', () => {
+      const previous = process.env.DATABASE_SSL_CA_PEM;
+      process.env.DATABASE_SSL_CA_PEM = rootCertificates[0];
+      try {
+        expect(loadConfiguration().databaseSslCaPem).toBe(rootCertificates[0].trim());
+      } finally {
+        if (previous === undefined) delete process.env.DATABASE_SSL_CA_PEM;
+        else process.env.DATABASE_SSL_CA_PEM = previous;
+      }
+    });
+
+    it('rejects invalid PEM and ambiguous file/PEM configuration without echoing certificate data', () => {
+      for (const extra of [
+        { DATABASE_SSL_CA_PEM: 'invalid-fixture-certificate' },
+        { DATABASE_SSL_CA_PEM: rootCertificates[0], DATABASE_SSL_CA_FILE: caFile },
+      ]) {
+        try {
+          validateEnvironment({
+            ...VALID_ENVIRONMENT,
+            DATABASE_URL: 'postgresql://user@aiven.example/db?sslmode=verify-full',
+            ...extra,
+          });
+          throw new Error('Expected invalid CA configuration to fail');
+        } catch (error) {
+          expect((error as Error).message).toContain('CA certificate');
+          expect((error as Error).message).not.toContain('invalid-fixture-certificate');
+          expect((error as Error).message).not.toContain('BEGIN CERTIFICATE');
+        }
+      }
+    });
+
+    it('rejects missing, unreadable, or invalid CA files', () => {
+      for (const DATABASE_SSL_CA_FILE of [
+        undefined,
+        join(certificateDirectory, 'missing.pem'),
+        invalidCaFile,
+      ]) {
+        expect(() =>
+          validateEnvironment({
+            ...VALID_ENVIRONMENT,
+            DATABASE_URL: 'postgresql://user@aiven.example/db?sslmode=verify-full',
+            DATABASE_SSL_CA_FILE,
+          }),
+        ).toThrow(/CA certificate/);
+      }
+    });
+
+    it('accepts the CA path in sslrootcert and disables TLS only on loopback', () => {
+      const url = new URL('postgresql://user@aiven.example/db?sslmode=verify-full');
+      url.searchParams.set('sslrootcert', caFile);
+      expect(() =>
+        validateEnvironment({ ...VALID_ENVIRONMENT, DATABASE_URL: url.toString() }),
+      ).not.toThrow();
+      expect(() =>
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          DATABASE_URL: `${VALID_ENVIRONMENT.DATABASE_URL}?sslmode=disable`,
+        }),
+      ).not.toThrow();
+    });
+
+    it('does not include credentials in a connection validation error', () => {
+      try {
+        validateEnvironment({
+          ...VALID_ENVIRONMENT,
+          DATABASE_URL: 'mysql://user:private-fixture-value@host/db',
+        });
+        throw new Error('Expected validation to fail');
+      } catch (error) {
+        expect((error as Error).message).toContain('DATABASE_URL');
+        expect((error as Error).message).not.toContain('private-fixture-value');
+      }
     });
   });
 });

@@ -16,6 +16,7 @@ describe('Business flow (e2e)', () => {
   let categoryId: string;
   let supplierId: string;
   let productId: string;
+  let expenseCategoryId: string;
 
   /** Captured when the sale is created, then asserted against later. */
   let costAtSale: string;
@@ -33,6 +34,11 @@ describe('Business flow (e2e)', () => {
       name: `E2E Supplier ${harness.unique}`,
     });
     supplierId = supplier.body.data.id;
+
+    const expenseCategory = await write(session, 'post', '/api/admin/expenses/categories')
+      .send({ name: `E2E Expenses ${harness.unique}` })
+      .expect(201);
+    expenseCategoryId = expenseCategory.body.data.id;
   });
 
   afterAll(async () => {
@@ -281,7 +287,7 @@ describe('Business flow (e2e)', () => {
       });
 
       expect(response.status).toBe(409);
-      expect(response.body.message).toMatch(/stock/i);
+      expect(response.body.message).toMatch(/stock|المتوفر/i);
       expect(response.body.message).toMatch(/195/);
 
       const after = await session.agent.get(`/api/admin/inventory/${productId}`);
@@ -532,9 +538,6 @@ describe('Business flow (e2e)', () => {
 
   describe('an expense', () => {
     it('reduces net profit by exactly its amount and leaves gross profit alone', async () => {
-      const categories = await session.agent.get('/api/admin/expenses/categories');
-      const expenseCategoryId = categories.body.data[0].id;
-
       const before = await session.agent.get('/api/admin/reports/profit');
 
       const created = await write(session, 'post', '/api/admin/expenses').send({
@@ -561,11 +564,9 @@ describe('Business flow (e2e)', () => {
     });
 
     it('rejects a zero or negative amount', async () => {
-      const categories = await session.agent.get('/api/admin/expenses/categories');
-
       for (const amount of ['0', '-10.00', '1e3']) {
         const response = await write(session, 'post', '/api/admin/expenses').send({
-          expenseCategoryId: categories.body.data[0].id,
+          expenseCategoryId,
           amount,
           description: 'Invalid amount probe',
           expenseDate: new Date().toISOString(),
@@ -637,7 +638,7 @@ describe('Business flow (e2e)', () => {
       const response = await write(session, 'delete', `/api/admin/products/${productId}`);
 
       expect(response.status).toBe(409);
-      expect(response.body.message).toMatch(/Deactivate/i);
+      expect(response.body.message).toMatch(/Deactivate|عطّل/i);
     });
 
     it('hides a deactivated product from the storefront and blocks selling it', async () => {

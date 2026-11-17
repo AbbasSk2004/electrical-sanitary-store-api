@@ -132,28 +132,23 @@ export class SettingsService {
 
     // One statement for every changed key, whatever the count.
     //
-    // Prisma's `upsert` compiles to three statements on MySQL (existence check,
-    // write, read-back), so writing fifteen settings was ~45 round trips — more
-    // than the transaction default allowed and the reason this endpoint answered
-    // 500 with a P2028 timeout. `INSERT ... ON DUPLICATE KEY UPDATE` is one
-    // statement with the same create-or-update semantics. Keys come from the
+    // A batch upsert keeps one round trip for all changed settings, with atomic
+    // create-or-update semantics. Keys come from the
     // `SETTING_KEYS` allow-list and values are bound parameters, so nothing an
     // owner types is ever interpolated into the SQL text.
     //
-    // Identifiers are backticked because `key` is a *reserved word* in MySQL: in
-    // identifier position it is a hard syntax error (1064), not a warning, so the
-    // unquoted form failed every save with "check the manual ... near 'key, value,
-    // updated_at)'". `value` and `updated_at` are quoted with it — `value` is only
-    // non-reserved by MySQL's grace, and the statement reads better with one rule.
+    // Explicit UTC timestamp values preserve the millisecond, UTC-as-timestamp
+    // convention shared by Prisma DateTime fields and historical records.
     const assignments = [...changed.entries()].map(
-      ([key, value]) => Prisma.sql`(${key}, ${value}, NOW(3))`,
+      ([key, value]) => Prisma.sql`(${key}, ${value}, CURRENT_TIMESTAMP(3) AT TIME ZONE 'UTC')`,
     );
 
     await this.prisma.$executeRaw(
       Prisma.sql`
-        INSERT INTO \`settings\` (\`key\`, \`value\`, \`updated_at\`)
+        INSERT INTO "settings" ("key", "value", "updated_at")
         VALUES ${Prisma.join(assignments)}
-        ON DUPLICATE KEY UPDATE \`value\` = VALUES(\`value\`), \`updated_at\` = VALUES(\`updated_at\`)
+        ON CONFLICT ("key") DO UPDATE
+        SET "value" = EXCLUDED."value", "updated_at" = EXCLUDED."updated_at"
       `,
     );
 

@@ -252,7 +252,7 @@ export class ReportsService {
           total: money(row._sum.totalAmount ?? 0).toFixed(2),
           purchaseCount: row._count._all,
         }))
-        .sort((a, b) => Number(b.total) - Number(a.total)),
+        .sort((a, b) => new Prisma.Decimal(b.total).comparedTo(a.total)),
       byProduct,
       daily: daily.map((row) => ({ date: row.date, purchases: row.sales })),
     };
@@ -274,7 +274,7 @@ export class ReportsService {
       this.prisma.product.count({ where: { isActive: true } }),
       this.prisma.product.count({ where: { isActive: false } }),
       this.prisma.$queryRaw<Array<{ retailValue: string | null }>>(Prisma.sql`
-          SELECT COALESCE(SUM(stock_quantity * selling_price), 0) AS retailValue
+          SELECT COALESCE(SUM(stock_quantity * selling_price), 0) AS "retailValue"
           FROM products
           WHERE is_active = TRUE
         `),
@@ -641,12 +641,12 @@ export class ReportsService {
     const conditions: Prisma.Sql[] = [];
     if (query.from) {
       conditions.push(
-        Prisma.sql`${Prisma.raw(`\`${fromTable}\`.\`${fromColumn}\``)} >= ${new Date(query.from)}`,
+        Prisma.sql`${Prisma.raw(`"${fromTable}"."${fromColumn}"`)} >= ${new Date(query.from)}`,
       );
     }
     if (query.to) {
       conditions.push(
-        Prisma.sql`${Prisma.raw(`\`${fromTable}\`.\`${fromColumn}\``)} <= ${new Date(query.to)}`,
+        Prisma.sql`${Prisma.raw(`"${fromTable}"."${fromColumn}"`)} <= ${new Date(query.to)}`,
       );
     }
 
@@ -654,9 +654,9 @@ export class ReportsService {
       conditions.length > 0 ? Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}` : Prisma.empty;
 
     const rows = await this.prisma.$queryRaw<DailyAggregateRow[]>(Prisma.sql`
-      SELECT DATE(DATE_ADD(${Prisma.raw(`\`${fromTable}\`.\`${dateColumn}\``)}, INTERVAL ${offsetMinutes} MINUTE)) AS day,
-             COALESCE(SUM(${Prisma.raw(`\`${fromTable}\`.\`${amountColumn}\``)}), 0) AS total
-      FROM ${Prisma.raw(`\`${fromTable}\``)}
+      SELECT TO_CHAR(${Prisma.raw(`"${fromTable}"."${dateColumn}"`)} + ${offsetMinutes} * INTERVAL '1 minute', 'YYYY-MM-DD') AS day,
+             COALESCE(SUM(${Prisma.raw(`"${fromTable}"."${amountColumn}"`)}), 0) AS total
+      FROM ${Prisma.raw(`"${fromTable}"`)}
       ${whereClause}
       GROUP BY day
       ORDER BY day ASC
@@ -668,7 +668,7 @@ export class ReportsService {
     }));
   }
 
-  /** MySQL returns `DATE()` as a string on some drivers and a Date on others. */
+  /** Keep calendar-day responses independent of the driver's date parser. */
   private toDateString(value: string | Date): string {
     if (typeof value === 'string') {
       return value.slice(0, 10);

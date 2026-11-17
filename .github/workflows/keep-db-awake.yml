@@ -1,98 +1,67 @@
-name: Keep Aiven Database Awake
+name: Keep Aiven PostgreSQL Awake
 
-# Aiven's free-tier MySQL is powered down when it sees no activity, and waking it
-# takes longer than one pool acquisition — the first requests after a sleep fail
-# with `pool timeout … (active=0 idle=0)`. The retry logic in
-# `src/prisma/prisma.service.ts` rides out a cold start at boot, but nothing saves
-# a request that arrives *after* the service has gone to sleep. This workflow keeps
-# the service counted as active so that case does not arise.
-#
-# Scheduled workflows are best-effort: GitHub queues them and can delay them under
-# load, so read the cadence as "roughly every 30 minutes", not a guarantee.
-#
-# 30 minutes rather than 15 is a billing decision, not a technical one. Each run is
-# billed a 1-minute minimum, so 15-minute slots cost ~2,880 minutes a month against
-# the 2,000 included with a private repository: the workflow would stop running
-# around day 21 and the database would start sleeping again. 30-minute slots are
-# ~1,440. Do not tighten this without checking the allowance.
+# Preserve the existing 30-minute cadence (~1,440 runner minutes/month).
+# Scheduled GitHub runs are best effort and share the account's free allowance.
+# Activation is a manual production cutover step.
 on:
   schedule:
     - cron: '*/30 * * * *'
-  # Lets the connection be proved on demand instead of waiting for the schedule.
   workflow_dispatch:
+
+concurrency:
+  group: postgres-keepawake
+  cancel-in-progress: false
 
 jobs:
   ping:
-    name: SELECT 1
+    if: vars.POSTGRES_BACKUPS_ENABLED == 'true'
     runs-on: ubuntu-latest
-    # `actions: write` is what the keepalive step below needs: it resets this
-    # repository's 60-day inactivity timer by calling the enable-workflow API.
-    #
-    # `contents: read` is no longer required — no third-party action is downloaded
-    # any more — but it is a read-only scope on a job-scoped token, so it stays
-    # rather than being re-tightened for no real gain.
+    timeout-minutes: 5
     permissions:
       actions: write
       contents: read
-    # A ping is one query. Without a cap, a connection that is accepted and then
-    # black-holed would hold the runner until GitHub's multi-hour default.
-    timeout-minutes: 5
-
-    env:
-      DB_HOST: mysql-24062147-abbasskaiki404-2f0c.g.aivencloud.com
-      DB_PORT: '23503'
-      DB_USER: avnadmin
-      # Spelled out rather than read from `secrets.DB_NAME`, which the backup
-      # workflow uses: that secret's value cannot be checked from here, and this
-      # must be `store_db` — never Aiven's `defaultdb` placeholder, which holds an
-      # unrelated schema.
-      DB_NAME: store_db
-
     steps:
-      - name: Install MySQL client
+      - name: Install PostgreSQL client
         run: |
           sudo apt-get update
-          sudo apt-get install -y mysql-client
-          mysql --version
+          sudo apt-get install -y postgresql-client
 
-      - name: Ping database
+      - name: Ping using verified TLS
         env:
-          # Passed through the environment rather than as `--password=`: an
-          # argument is readable in the process list by every other process on the
-          # runner, and the client warns about it.
-          MYSQL_PWD: ${{ secrets.DB_PASSWORD }}
+          DATABASE_URL: ${{ secrets.POSTGRES_BACKUP_DATABASE_URL }}
+          AIVEN_CA_PEM: ${{ secrets.POSTGRES_CA_PEM }}
         run: |
           set -euo pipefail
+          umask 077
+          test -n "$AIVEN_CA_PEM"
+          printf '%s\n' "$AIVEN_CA_PEM" > "$RUNNER_TEMP/aiven-ca.pem"
+          export PGSSLROOTCERT="$RUNNER_TEMP/aiven-ca.pem"
+          # Parse privately into libpq environment variables. No password/URL
+          # is placed in the PostgreSQL command arguments or printed.
+          python3 - <<'PY'
+          import os, subprocess
+          from urllib.parse import urlsplit, unquote, parse_qs
+          url = urlsplit(os.environ['DATABASE_URL'])
+          query = parse_qs(url.query)
+          if url.scheme not in ('postgres', 'postgresql') or query.get('sslmode') != ['verify-full']:
+              raise SystemExit('A verified PostgreSQL URL is required.')
+          if not url.hostname or not url.username or not url.path[1:]:
+              raise SystemExit('PostgreSQL connection configuration is incomplete.')
+          env = {**os.environ, 'PGHOST': url.hostname, 'PGPORT': str(url.port or 5432),
+              'PGUSER': unquote(url.username), 'PGPASSWORD': unquote(url.password or ''),
+              'PGDATABASE': unquote(url.path[1:]), 'PGSSLMODE': 'verify-full',
+              'PGCONNECT_TIMEOUT': '10', 'PGAPPNAME': 'store-keepawake',
+              'PGOPTIONS': '-c statement_timeout=10000'}
+          for key in ('PGSERVICE', 'PGSERVICEFILE', 'PGPASSFILE', 'PGHOSTADDR', 'PGSSLCERT', 'PGSSLKEY'):
+              env.pop(key, None)
+          result = subprocess.run(['psql', '--no-password', '--no-psqlrc', '-v', 'ON_ERROR_STOP=1', '-Atc', 'SELECT 1'],
+              env=env, capture_output=True, text=True)
+          if result.returncode or result.stdout.strip() != '1':
+              raise SystemExit('PostgreSQL ping failed; raw diagnostics suppressed.')
+          print('PostgreSQL ping succeeded.')
+          PY
 
-          # `--ssl-mode=REQUIRED` is MySQL's own spelling: encrypt the connection
-          # without verifying the server certificate, so Aiven's CA is not needed.
-          # The MariaDB client — which the backup workflow installs — rejects this
-          # flag outright, hence `mysql-client` here. Do not swap the two.
-          mysql \
-            --host="$DB_HOST" \
-            --port="$DB_PORT" \
-            --user="$DB_USER" \
-            --ssl-mode=REQUIRED \
-            --connect-timeout=10 \
-            --table \
-            --execute="SELECT 1;" \
-            "$DB_NAME"
-
-          echo "Ping succeeded at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-      # GitHub disables `schedule` triggers after 60 days without repository
-      # activity, which would silently stop this ping. `PUT .../enable` is what
-      # resets that timer, and is why `actions: write` is granted above. Not a
-      # read-only GET: the timer counts repository activity, not API traffic, so
-      # a plain read would look like a keepalive and do nothing.
-      #
-      # `--fail-with-body` so a rejected call surfaces the API's reason instead of
-      # passing silently.
-      #
-      # `always()` so a failing ping does not also cost us the cron trigger: a
-      # sleeping or unreachable database is exactly when the retries and the
-      # failure alerts matter, and a suspended schedule would hide both.
-      - name: Keep GitHub Actions Alive
+      - name: Keep GitHub schedule active
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,4 +71,3 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-db-awake.yml/enable"
-          echo "Reset the 60-day inactivity timer for keep-db-awake.yml."

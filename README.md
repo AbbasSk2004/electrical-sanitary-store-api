@@ -22,7 +22,7 @@ never calculates an authoritative figure.
 4. [Environment variables](#environment-variables)
 5. [NestJS architecture](#nestjs-architecture)
 6. [Module structure](#module-structure)
-7. [MySQL setup](#mysql-setup)
+7. [PostgreSQL setup](#postgresql-setup)
 8. [Database structure](#database-structure)
 9. [Business rules](#business-rules)
 10. [Migrations](#migrations)
@@ -49,8 +49,8 @@ never calculates an authoritative figure.
 |---|---|---|
 | NestJS | 11.x | Modules, DI, guards, pipes — standard patterns, no custom framework |
 | TypeScript | 5.9 | Strict mode, `noUnusedLocals`, `noImplicitAny` |
-| Prisma | 7.10 + `@prisma/adapter-mariadb` | Schema-first ORM; the driver adapter owns the connection pool |
-| MySQL / MariaDB | 8.0+ / 10.4+ | InnoDB for transactions and row locks |
+| Prisma | 7.10 + `@prisma/adapter-pg` | Schema-first ORM; the driver adapter owns the connection pool |
+| PostgreSQL | 18+ | UTF-8, ICU collation, transactions and row locks |
 | Passport + `passport-jwt` | 0.7 / 4.x | JWT verification, cookie extractor |
 | `bcrypt` | 6.x | Password hashing at cost 12 |
 | `class-validator` + `class-transformer` | 0.15 / 0.5 | DTO validation and transformation |
@@ -69,7 +69,7 @@ never calculates an authoritative figure.
 ## Requirements
 
 - **Node.js 20+** (built and verified on 22.15)
-- **MySQL 8.0+** or **MariaDB 10.4+**, running and reachable
+- **PostgreSQL 18+** with UTF-8 and ICU, running and reachable
 - npm 10+
 
 A database is required for the API, migrations, the seed and the end-to-end tests. It is
@@ -104,7 +104,8 @@ reach production silently. Validation lives in `src/config/env.validation.ts` an
 
 | Variable | Notes |
 |---|---|
-| `DATABASE_URL` | `mysql://user:password@host:3306/store_db` |
+| `DATABASE_URL` | `postgresql://user:password@host:5432/store_db?sslmode=verify-full` |
+| `DATABASE_SSL_CA_FILE` or `DATABASE_SSL_CA_PEM` | Remote API connections require one CA source: a readable file or the actual multiline Aiven CA certificate. PEM and a file/URL `sslrootcert` cannot be combined. |
 | `JWT_SECRET` | ≥ 32 characters. Placeholder-looking values are rejected. Generate with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
 | `CORS_ORIGINS` | Comma-separated **exact** origins. A `*` is rejected at boot. |
 | `ADMIN_USERNAME` | The owner's username, used by the seed |
@@ -190,9 +191,7 @@ Four operations run inside a single `prisma.$transaction`:
 3. **The resulting balance is recorded** on every movement (`quantity_after`).
 
 Costing additionally reads products with `SELECT ... FOR UPDATE`, in ascending id order,
-because MySQL's default `REPEATABLE READ` would otherwise let a purchase compute a new
-average cost from a stale snapshot. The ordered locking also makes deadlock between two
-multi-line documents impossible.
+so concurrent purchases calculate weighted average cost from the latest locked row. Ordered locking reduces deadlocks between multi-line documents.
 
 ---
 
@@ -248,19 +247,43 @@ products ─▶ inventory, uploads
 
 ---
 
-## MySQL setup
+## PostgreSQL setup
 
-```sql
-CREATE DATABASE store_db  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE store_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+PostgreSQL **18 or newer** with ICU support is required. The baseline uses a
+nondeterministic ICU collation for case/accent-insensitive equality and `LIKE`.
+PostgreSQL 18 is required because older versions do not support that `LIKE` behavior.
+Do not add Prisma `mode: 'insensitive'`, which generates incompatible `ILIKE`.
+
+Create an empty UTF-8 development database, set `DATABASE_URL`, then run:
+
+```bash
+npm run db:generate
+npm run db:deploy
+npm run db:test:setup
+npm run test:e2e
 ```
 
-`store_test` is used **only** by the end-to-end suite, which writes real rows. Keeping it
-separate means running the tests never destroys the sample data you use to inspect the UI.
-`npm run db:test:setup` creates and migrates it for you.
+Tests permit only loopback database names ending `_test` or `_restore`, use a
+separate database, and create their own fixtures. No production credentials are used.
 
-Collation matters: `utf8mb4` is required for Arabic product names, which this shop will
-enter.
+For Aiven Free, choose **Europe**, **Free-1-1gb**, and PostgreSQL 18. Remote URLs
+require `sslmode=verify-full`. The API accepts the downloaded Aiven CA through
+`DATABASE_SSL_CA_FILE` or `DATABASE_SSL_CA_PEM`; the latter must contain actual
+multiline PEM text. Both paths verify the certificate and server hostname and
+require no certificate writes. Choose one CA source, and omit URL `sslrootcert`
+when using inline PEM. Prisma migration commands and native backup commands
+remain file-based and require their documented CA file settings.
+Each API process is capped at five connections. Budget deployment revision overlap,
+backup/migration sessions and administration within the service's 20 connections.
+
+The old MySQL schema and SQL history are archived under `prisma/mysql-history`;
+only `prisma/migrations` contains active PostgreSQL migrations. Never execute
+archived MySQL SQL against PostgreSQL. All financial scales and UUID keys are retained.
+
+See [migration and cutover runbook](docs/MYSQL-POSTGRESQL-MIGRATION.md) and
+[backup/recovery procedure](docs/BACKUP-RECOVERY.md). Store real credentials and
+verified backups only in ignored `backups/` or private environment/secret storage.
+Production deployment, environment changes, and MySQL retirement require approval.
 
 ---
 
@@ -277,7 +300,7 @@ enter.
 - Primary keys are **UUID v4** strings — no enumerable ids, and an id can be generated
   before an insert. Public URLs use slugs instead of ids.
 - Money is `DECIMAL`, never `FLOAT`.
-- Timestamps are UTC `DATETIME(3)` — millisecond precision, so movements written in one
+- Timestamps are UTC `TIMESTAMP(3)` without time zone — millisecond precision, so movements written in one
   transaction keep their order.
 
 ### Money: two scales, on purpose
@@ -892,7 +915,7 @@ below are the ones that actually matter when something goes wrong.
 | `FATAL: invalid environment configuration` | A required variable is missing or malformed. The message lists every problem at once. |
 | `JWT_SECRET contains a placeholder-looking word` | The validator rejects human-readable secrets. Generate a random one with the `crypto` command above. |
 | `CORS_ORIGINS must not contain "*"` | A wildcard cannot be combined with credentialed requests; list exact origins. |
-| `Can't reach database server` | MySQL is not running, or `DATABASE_URL` is wrong. |
+| `Can't reach database server` | PostgreSQL is not running, or `DATABASE_URL` is wrong. |
 | `P1000` / authentication failure | Wrong database username or password in `DATABASE_URL`. |
 | Login succeeds but every admin request is 401 | The frontend and API are on different *sites*, so the `SameSite=Lax` cookie is not sent. Put them on the same registrable domain — see [HTTP-only cookies](#http-only-cookies). |
 | Every write returns 403 | The CSRF cookie is missing. Reload the admin; `GET /admin/auth/me` re-issues it. |

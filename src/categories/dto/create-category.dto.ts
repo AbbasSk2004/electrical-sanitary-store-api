@@ -29,7 +29,7 @@ export class CreateCategoryDto {
   @MaxLength(2000, { message: 'الوصف طويل جداً (الحد 2000 حرف)' })
   description?: string;
 
-  /** Optional category image. A URL — images are stored in object storage, never in MySQL. */
+  /** Optional category image. Images are stored in object storage; only the URL is persisted. */
   @IsOptional()
   @Transform(trimOrUndefined)
   @IsString()

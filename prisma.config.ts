@@ -1,6 +1,7 @@
 import 'dotenv/config';
 
 import { defineConfig, env } from 'prisma/config';
+import { verifiedDatabaseUrl } from './src/prisma/database-url.util';
 
 /**
  * Prisma CLI configuration (Prisma 7+).
@@ -18,7 +19,7 @@ export default defineConfig({
   datasource: {
     // `env()` fails loudly when the variable is absent, which is what we want
     // for the real connection string.
-    url: env('DATABASE_URL'),
+    url: verifiedDatabaseUrl(env('DATABASE_URL'), process.env.DATABASE_SSL_CA_FILE),
     // Optional: only needed when `migrate dev` runs against a user without
     // CREATE DATABASE rights. Read directly so an unset value is simply absent
     // rather than a fatal error.

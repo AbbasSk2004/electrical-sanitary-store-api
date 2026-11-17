@@ -211,8 +211,8 @@ export class InventoryService {
     const [aggregate] = await this.prisma.$queryRaw<
       Array<{ totalUnits: bigint | number | string | null; inventoryValue: string | null }>
     >(Prisma.sql`
-      SELECT COALESCE(SUM(stock_quantity), 0)        AS totalUnits,
-             COALESCE(SUM(stock_quantity * cost_price), 0) AS inventoryValue
+      SELECT COALESCE(SUM(stock_quantity), 0)        AS "totalUnits",
+             COALESCE(SUM(stock_quantity * cost_price), 0) AS "inventoryValue"
       FROM products
       WHERE is_active = TRUE
     `);

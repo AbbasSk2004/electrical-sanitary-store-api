@@ -91,11 +91,9 @@ export class StockLedgerService {
    *
    * ## Why this exists
    *
-   * MySQL's default isolation level is REPEATABLE READ, which means a plain
-   * `SELECT` answers from a snapshot taken at the start of the transaction. A
-   * purchase that computes a new weighted average cost from such a snapshot can
-   * silently overwrite a cost that another transaction committed in the
-   * meantime.
+   * A plain `SELECT` does not prevent another purchase from changing the stock
+   * or cost after the read. Computing a weighted average from that stale value
+   * could overwrite a cost that another transaction committed in the meantime.
    *
    * `SELECT ... FOR UPDATE` is a *locking* read: it returns the latest committed
    * row and holds an exclusive lock until the transaction ends. Callers therefore
@@ -126,11 +124,11 @@ export class StockLedgerService {
              name,
              sku,
              unit,
-             stock_quantity AS stockQuantity,
-             cost_price     AS costPrice,
-             selling_price  AS sellingPrice,
-             minimum_stock  AS minimumStock,
-             is_active      AS isActive
+             stock_quantity AS "stockQuantity",
+             cost_price     AS "costPrice",
+             selling_price  AS "sellingPrice",
+             minimum_stock  AS "minimumStock",
+             is_active      AS "isActive"
       FROM products
       WHERE id IN (${Prisma.join(orderedIds)})
       ORDER BY id
@@ -171,9 +169,8 @@ export class StockLedgerService {
     }
 
     // The guard lives in the WHERE clause, so the check and the write are one
-    // atomic step. Under REPEATABLE READ, MySQL re-evaluates this predicate
-    // against the latest committed row when a concurrent update was in flight —
-    // which is exactly the behaviour a stock system needs.
+    // atomic step. PostgreSQL's READ COMMITTED isolation re-evaluates this
+    // predicate after a conflicting update commits, preserving the stock guard.
     const updated = await tx.product.updateMany({
       where: { id: input.productId, stockQuantity: { gte: input.quantity } },
       data: { stockQuantity: { decrement: input.quantity } },

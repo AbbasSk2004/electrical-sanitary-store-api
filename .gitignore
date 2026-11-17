@@ -2,7 +2,10 @@
 # Local env files contain secrets (DB URL, JWT secret, Cloudinary keys, admin
 # password). Never commit them. .env.example is the committed template.
 .env
+.env.*
 !.env.example
+*.pem
+*.key
 
 # ---- Node ----
 node_modules/
@@ -44,3 +47,13 @@ Thumbs.db
 # If a script generates output files, those go here:
 scripts/output/
 scripts/tmp/
+
+# Database exports and private verification evidence must never enter Git.
+backups/
+.migration_dump.sql
+*.dump
+*.dump.*
+*.sql.gz
+*.sql.gz.*
+*.gpg
+.postgres-test/
