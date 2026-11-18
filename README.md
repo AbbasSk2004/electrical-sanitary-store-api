@@ -928,6 +928,20 @@ below are the ones that actually matter when something goes wrong.
 
 ## Deployment
 
+The production backend runs on **Render Free in Frankfurt**. Follow
+[the Render deployment runbook](docs/RENDER-DEPLOYMENT.md) for CI, production
+configuration, release verification and rollback. Render uses the existing Dockerfile
+and deploys the intended published commit after CI checks pass.
+
+Database schema changes are a **separate reviewed operation** with appropriate backup
+and recovery checks. `npm run db:deploy` applies approved migrations; it is not a step
+in a routine Render release or a host migration that preserves the existing schema.
+
+### Historical manual-host instructions
+
+The former generic instructions below are retained as historical evidence. Use the
+Render runbook for current production releases.
+
 1. Set every environment variable on the host (never commit them).
 2. `npm ci && npm run build`
 3. `npm run db:deploy`

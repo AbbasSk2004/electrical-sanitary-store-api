@@ -122,7 +122,9 @@ Rollback before reopening writes: route back to the unchanged MySQL application/
 
 Expected downtime equals the final dump/export/import/reconciliation/deploy/smoke-test duration. Measure that duration during rehearsal; do not promise a numeric window until source sizes and an actual test run are available. Never switch while MySQL financial writes remain active.
 
-## Cloud Run build and deployment
+## Historical Cloud Run build and deployment
+
+This section records the deployment used for the PostgreSQL migration. The store Cloud Run service, Cloud Build trigger and image package were removed on November 18, 2026. Current releases follow [RENDER-DEPLOYMENT.md](RENDER-DEPLOYMENT.md); retain the procedure below as historical evidence rather than repeating it for a Render release.
 
 The repository's `cloudbuild.yaml` builds into the existing
 `gcr.io/$PROJECT_ID/github.com/abbassk2004/store-backend:$COMMIT_SHA` image

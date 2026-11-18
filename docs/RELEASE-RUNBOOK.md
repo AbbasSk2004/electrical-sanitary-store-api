@@ -1,6 +1,6 @@
-# Skaiki Store release runbook
+# Skaiki Store release runbook (historical Cloud Run)
 
-For future releases after the completed PostgreSQL cutover. These are instructions for the owner; writing this runbook did not commit, push, build or deploy anything.
+Historical instructions for the former Cloud Run deployment. The store Cloud Run service, Cloud Build trigger and image package were removed on November 18, 2026. Use [RENDER-DEPLOYMENT.md](RENDER-DEPLOYMENT.md) for current production releases. The commands and settings below are retained as audit evidence of the former process; do not use them as the current release procedure.
 
 ## What each action does
 

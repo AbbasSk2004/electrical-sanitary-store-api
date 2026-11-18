@@ -1,3 +1,7 @@
+# Historical Cloud Build configuration retained for audit evidence.
+# The store Cloud Run service, trigger and image package were removed on
+# 2026-11-18. Current production releases use docs/RENDER-DEPLOYMENT.md.
+# This file is not part of the current Render release procedure.
 steps:
   - name: 'gcr.io/cloud-builders/docker'
     args:
