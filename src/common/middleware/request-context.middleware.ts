@@ -29,7 +29,7 @@ export const REQUEST_ID_HEADER = 'x-request-id';
  * Paths that are polled by infrastructure on a schedule. Logging each probe at
  * `log` level would bury real traffic; a failing probe still logs.
  */
-const QUIET_PATHS = new Set(['/api/health']);
+const QUIET_PATHS = new Set(['/api/health', '/api/ready']);
 
 /**
  * Shape a client-supplied id must have to be trusted into a log line. Anything

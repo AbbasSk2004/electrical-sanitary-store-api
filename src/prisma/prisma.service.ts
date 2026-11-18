@@ -26,8 +26,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
    */
   private static readonly CONNECT_ATTEMPTS = 5;
   private static readonly CONNECT_RETRY_DELAY_MS = 5_000;
+  private static readonly READINESS_TIMEOUT_MS = 3_000;
 
   private readonly logger = new Logger(PrismaService.name);
+  private readinessQuery?: Promise<boolean>;
 
   constructor(config: ConfigService) {
     const pool = config.getOrThrow<{
@@ -96,6 +98,44 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * A bounded readiness check, sharing at most one in-flight probe per process.
+   * The transaction contains only SELECT 1. Its acquisition/execution budgets
+   * also limit database work; the outer deadline covers an unresponsive driver.
+   * Keep an unfinished probe shared after a timeout so repeated health checks
+   * cannot consume every connection while PostgreSQL is unavailable.
+   */
+  async isReady(): Promise<boolean> {
+    if (!this.readinessQuery) {
+      const query = this.$transaction(
+        async (database) => {
+          await database.$queryRaw`SELECT 1`;
+          return true;
+        },
+        { maxWait: 1_000, timeout: 2_000 },
+      ).catch(() => false);
+
+      this.readinessQuery = query;
+      void query.then(() => {
+        if (this.readinessQuery === query) {
+          this.readinessQuery = undefined;
+        }
+      });
+    }
+
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.readinessQuery,
+        new Promise<boolean>((resolve) => {
+          deadline = setTimeout(() => resolve(false), PrismaService.READINESS_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
     }
   }
 }
