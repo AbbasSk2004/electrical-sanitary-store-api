@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 
 import { PrismaService } from './prisma.service';
 
-describe('Prisma readiness', () => {
+describe('Prisma health and readiness', () => {
   let prisma: PrismaService;
   let transaction: jest.SpyInstance;
 
@@ -41,7 +41,24 @@ describe('Prisma readiness', () => {
     await expect(prisma.isReady()).resolves.toBe(false);
   });
 
-  it('shares concurrent probes and returns within three seconds if the driver stalls', async () => {
+  it('shares a failed health/readiness probe and retries after recovery', async () => {
+    transaction.mockRejectedValueOnce(new Error('private connection detail'));
+
+    await expect(Promise.all([prisma.isHealthy(), prisma.isReady()])).resolves.toEqual([
+      false,
+      false,
+    ]);
+    expect(transaction).toHaveBeenCalledTimes(1);
+
+    transaction.mockResolvedValue(true);
+    await expect(Promise.all([prisma.isReady(), prisma.isHealthy()])).resolves.toEqual([
+      true,
+      true,
+    ]);
+    expect(transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares health/readiness probes and returns within three seconds if the driver stalls', async () => {
     jest.useFakeTimers();
     let finish!: (ready: boolean) => void;
     transaction.mockReturnValue(
@@ -50,14 +67,14 @@ describe('Prisma readiness', () => {
       }),
     );
 
-    const first = prisma.isReady();
+    const first = prisma.isHealthy();
     const second = prisma.isReady();
     expect(transaction).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(3_000);
     await expect(first).resolves.toBe(false);
     await expect(second).resolves.toBe(false);
 
-    const third = prisma.isReady();
+    const third = prisma.isHealthy();
     expect(transaction).toHaveBeenCalledTimes(1);
     finish(true);
     await expect(third).resolves.toBe(true);

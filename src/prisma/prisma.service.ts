@@ -89,16 +89,12 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Cheap liveness probe used by `GET /api/health`.
-   * Verifies the database is reachable, not just that the HTTP process is up.
+   * Database probe used by `GET /api/health`.
+   * Shares the bounded readiness check so concurrent health requests cannot
+   * occupy additional connections while PostgreSQL is unavailable.
    */
   async isHealthy(): Promise<boolean> {
-    try {
-      await this.$queryRaw`SELECT 1`;
-      return true;
-    } catch {
-      return false;
-    }
+    return this.isReady();
   }
 
   /**
