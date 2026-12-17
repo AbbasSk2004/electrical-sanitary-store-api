@@ -81,6 +81,24 @@ async function connect(connection) {
   return client;
 }
 
+function safeConnectionDiagnosis(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (code === 'ENOTFOUND') return 'PostgreSQL host name did not resolve; the Aiven service may be powered off or its endpoint may have changed.';
+  if (code === 'EAI_AGAIN') return 'PostgreSQL host name resolution failed temporarily; retry after DNS recovers.';
+  if (code === 'ECONNREFUSED') return 'PostgreSQL connection was refused; verify the service is running, the port, and network restrictions.';
+  if (code === 'ECONNRESET') return 'PostgreSQL connection was reset before the session completed.';
+  if (code === 'ETIMEDOUT') return 'PostgreSQL connection timed out; verify the service is running and reachable from this runner.';
+  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') return 'PostgreSQL host is unreachable from this runner.';
+  if (code === '28P01' || code === '28000') return 'PostgreSQL authentication failed; verify the backup role credentials in POSTGRES_BACKUP_DATABASE_URL.';
+  if (code === '3D000') return 'PostgreSQL database does not exist; verify the database name in POSTGRES_BACKUP_DATABASE_URL.';
+  if (code === '53300') return 'PostgreSQL rejected the connection because the connection limit was reached.';
+  if (code === '57P03') return 'PostgreSQL is starting up or recovering; retry after the service is ready.';
+  if (/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) {
+    return 'PostgreSQL TLS verification failed; verify DATABASE_SSL_CA_FILE and the server hostname.';
+  }
+  return null;
+}
+
 function binary(name) {
   return process.env.PG_BIN_DIR ? join(process.env.PG_BIN_DIR, `${name}${process.platform === 'win32' ? '.exe' : ''}`) : name;
 }
@@ -176,8 +194,9 @@ async function backup(file) {
       tables: Object.keys(expected.tables).length, sha256: digest }));
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});
+    const diagnosis = safeConnectionDiagnosis(error);
     const failure = { status: 'Blocked', stage, created_at: created, failed_at: new Date().toISOString(),
-      errors: integrityErrors,
+      errors: integrityErrors, reason: diagnosis ?? 'Suppressed diagnostic details.',
       message: 'Backup failed; no archive was certified. Partial files are preserved for private inspection.' };
     await writeJson(`${file}.failed.json`, failure).catch(() => {});
     throw error;
@@ -261,6 +280,7 @@ async function verifyRestore(file) {
     const stamp = new Date().toISOString().replaceAll(':', '-');
     await writeJson(`${file}.restore-failed-${stamp}.json`, {
       status: 'Blocked', stage, archive_sha256: manifest.sha256, failed_at: new Date().toISOString(),
+      reason: safeConnectionDiagnosis(error) ?? 'Suppressed diagnostic details.',
       message: 'Restore verification failed; raw diagnostic details were suppressed to protect data.',
     }).catch(() => {});
     throw error;
@@ -278,6 +298,7 @@ try {
 } catch (error) {
   // Only our explicit messages are safe to print; pg messages are suppressed.
   const safe = /^(Unknown backup|Only one --file|Select an archive|The required PostgreSQL|Only PostgreSQL|PostgreSQL URL|Remote PostgreSQL|Backup URLs|Set DATABASE_SSL_CA_FILE|Backup output|Invalid fingerprint|Source integrity|pg_dump |pg_restore |Archive checksum|Archive manifest|Backup SHA-256|Backup size|Restore verification|Restore target|Restored data)/.test(error.message);
-  console.error(safe ? error.message : 'Database backup/recovery failed; raw diagnostics were suppressed to protect credentials and records.');
+  console.error(safe ? error.message : safeConnectionDiagnosis(error) ??
+    'Database backup/recovery failed; raw diagnostics were suppressed to protect credentials and records.');
   process.exitCode = 1;
 }

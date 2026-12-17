@@ -1,7 +1,8 @@
 name: Keep Aiven PostgreSQL Awake
 
-# Preserve the existing 30-minute cadence (~1,440 runner minutes/month).
-# Scheduled GitHub runs are best effort and share the account's free allowance.
+# GitHub scheduled runs are best-effort and share the account's free allowance.
+# This ping cannot override Aiven Free idle power-off; see
+# docs/BACKUP-RECOVERY.md for recovery when the service is powered off.
 # Activation is a manual production cutover step.
 on:
   schedule:
@@ -33,13 +34,14 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          test -n "$DATABASE_URL"
           test -n "$AIVEN_CA_PEM"
           printf '%s\n' "$AIVEN_CA_PEM" > "$RUNNER_TEMP/aiven-ca.pem"
           export PGSSLROOTCERT="$RUNNER_TEMP/aiven-ca.pem"
           # Parse privately into libpq environment variables. No password/URL
           # is placed in the PostgreSQL command arguments or printed.
           python3 - <<'PY'
-          import os, subprocess
+          import os, socket, subprocess
           from urllib.parse import urlsplit, unquote, parse_qs
           url = urlsplit(os.environ['DATABASE_URL'])
           query = parse_qs(url.query)
@@ -47,7 +49,12 @@ jobs:
               raise SystemExit('A verified PostgreSQL URL is required.')
           if not url.hostname or not url.username or not url.path[1:]:
               raise SystemExit('PostgreSQL connection configuration is incomplete.')
-          env = {**os.environ, 'PGHOST': url.hostname, 'PGPORT': str(url.port or 5432),
+          port = url.port or 5432
+          try:
+              socket.getaddrinfo(url.hostname, port, type=socket.SOCK_STREAM)
+          except socket.gaierror:
+              raise SystemExit('PostgreSQL host name did not resolve; the Aiven service may be powered off or its endpoint may have changed.')
+          env = {**os.environ, 'PGHOST': url.hostname, 'PGPORT': str(port),
               'PGUSER': unquote(url.username), 'PGPASSWORD': unquote(url.password or ''),
               'PGDATABASE': unquote(url.path[1:]), 'PGSSLMODE': 'verify-full',
               'PGCONNECT_TIMEOUT': '10', 'PGAPPNAME': 'store-keepawake',
@@ -57,7 +64,24 @@ jobs:
           result = subprocess.run(['psql', '--no-password', '--no-psqlrc', '-v', 'ON_ERROR_STOP=1', '-Atc', 'SELECT 1'],
               env=env, capture_output=True, text=True)
           if result.returncode or result.stdout.strip() != '1':
-              raise SystemExit('PostgreSQL ping failed; raw diagnostics suppressed.')
+              stderr = result.stderr.lower()
+              if 'could not translate host name' in stderr or 'name or service not known' in stderr:
+                  reason = 'PostgreSQL host name did not resolve; the Aiven service may be powered off or its endpoint may have changed.'
+              elif 'connection refused' in stderr:
+                  reason = 'PostgreSQL connection was refused; verify the service is running and reachable from CI.'
+              elif 'timeout' in stderr:
+                  reason = 'PostgreSQL connection timed out; verify the service is running and reachable from CI.'
+              elif 'password authentication failed' in stderr or 'authentication failed' in stderr:
+                  reason = 'PostgreSQL authentication failed; verify the backup role credentials in repository secrets.'
+              elif 'does not exist' in stderr:
+                  reason = 'PostgreSQL database or role does not exist; verify POSTGRES_BACKUP_DATABASE_URL.'
+              elif 'too many connections' in stderr:
+                  reason = 'PostgreSQL rejected the connection because the connection limit was reached.'
+              elif 'ssl' in stderr or 'certificate' in stderr:
+                  reason = 'PostgreSQL TLS verification failed; verify POSTGRES_CA_PEM and the hostname in the backup URL.'
+              else:
+                  reason = 'PostgreSQL ping failed; raw diagnostics suppressed.'
+              raise SystemExit(reason)
           print('PostgreSQL ping succeeded.')
           PY
 

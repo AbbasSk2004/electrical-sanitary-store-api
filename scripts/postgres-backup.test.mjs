@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -10,6 +11,25 @@ import pg from 'pg';
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const adminUrl = process.env.BACKUP_TEST_ADMIN_URL;
 const skip = !adminUrl ? 'Set BACKUP_TEST_ADMIN_URL explicitly to a local disposable PostgreSQL administrator.' : false;
+
+test('unresolvable PostgreSQL host reports an actionable diagnosis without leaking credentials', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'postgres-backup-diagnostics-'));
+  const caFile = join(directory, 'ca.pem');
+  await writeFile(caFile, 'Disposable CA fixture for DNS failure diagnostics.\n', { mode: 0o600 });
+  try {
+    const result = spawnSync(process.execPath, ['scripts/postgres-backup.mjs', 'backup', '--file', join(directory, 'fixture.dump')], {
+      cwd: projectRoot, encoding: 'utf8', windowsHide: true, timeout: 30000,
+      env: { ...process.env, DATABASE_SSL_CA_FILE: caFile,
+        PG_BACKUP_DATABASE_URL: 'postgresql://diagnostic_user:fixture-password@postgres-host.invalid:5432/defaultdb?sslmode=verify-full' },
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /host name did not resolve/i);
+    assert.doesNotMatch(result.stderr, /fixture-password|postgres-host\.invalid/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('PostgreSQL archive round trip preserves all rows and rejects unsafe recovery', { skip }, async (t) => {
   const parsed = new URL(adminUrl);

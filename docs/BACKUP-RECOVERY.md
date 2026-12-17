@@ -92,7 +92,20 @@ Required existing/new GitHub configuration:
 | Secrets `B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY`, `B2_BUCKET_NAME` | Existing B2 destination credentials; key must cover the PostgreSQL prefix and authorized retention deletion |
 | Repository variable `POSTGRES_BACKUPS_ENABLED` | Leave unset/false until approved activation, then set `true` |
 
-The keepawake workflow uses the same PostgreSQL URL and CA at the existing 30-minute cadence. Scheduled GitHub execution is best effort. Its roughly 1,440 runner minutes/month plus backup install/restore time and other workflows must stay within the account's existing free allowance; no paid scheduler or storage plan is configured here. Check existing B2 quota, version/lifecycle behavior, bucket privacy, and allowed operations before activation. Two daily backups limit the recovery history to approximately two days; the implementation preserves the existing retention policy.
+The keepawake workflow uses the same PostgreSQL URL and CA. Scheduled GitHub execution is best effort and can run hours apart despite the cron expression; its roughly 1,440 runner minutes/month plus backup install/restore time and other workflows must stay within the account's existing free allowance. No paid scheduler or storage plan is configured here. Check existing B2 quota, version/lifecycle behavior, bucket privacy, and allowed operations before activation. Two daily backups limit the recovery history to approximately two days; the implementation preserves the existing retention policy.
+
+### Powered-off Aiven Free service
+
+Aiven Free services can be powered off after inactivity. A powered-off service has no DNS record, so the PostgreSQL hostname returns `NXDOMAIN`. Database pings from GitHub Actions do not prevent this, and a GitHub schedule can run hours apart or be disabled after 60 days without repository activity. This failure is unrelated to repository renames or GitHub secrets: the backup URL and CA remain valid, but both workflows fail quickly because the host cannot resolve. The Render API also loses database connectivity.
+
+Recovery requires the service owner:
+
+1. Open the Aiven Console for project `abbasskaiki404-2f0c` and service `store-postgresql`.
+2. Check the service event log and state. If it is `POWEROFF`, choose **Actions → Power on service** and wait for `RUNNING` (power-on can take several minutes while Aiven restores the service).
+3. Confirm the hostname resolves again and `https://skaiki-store-backend.onrender.com/api/ready` returns HTTP 200.
+4. Re-run **Keep Aiven PostgreSQL Awake** and **Automated PostgreSQL Backup** with `workflow_dispatch` and confirm both succeed.
+
+Do not rotate the database URL/CA or re-enter GitHub secrets for an `NXDOMAIN` failure. If uninterrupted availability is required, upgrade the Aiven service to a plan that does not auto-power-off (or add control-plane recovery with an appropriately scoped Aiven API token; the DB ping alone is not a control-plane keepalive).
 
 These are local workflow changes, not proof that scheduling or off-site storage is operational. Before enabling, verify the Aiven service major version against the pinned `postgres:18` recovery container/client, run a manual backup and successful restore, upload/download an encrypted bundle using the existing approved B2 account, and repeat the recovery drill from the downloaded bundle. Keep the existing MySQL workflow running until the approved final cutover replaces it.
 
